@@ -351,6 +351,8 @@ impl Core {
     }
 
     /// One admitted offer through the [`DownloadFlow`]: returns when the download failed and was settled; after a success it restarts through the app and never returns.
+    ///
+    /// Over `https://` a request turned away during a failed attempt (the download holds the one TLS session) rings the nudge bell afterwards, so the retry wait gets an early poll.
     async fn download(&self, offer: &AdmittedOffer) {
         let mut flow = DownloadFlow::new(offer.action.clone(), &self.settings);
         let mut input = DownloadFlowInput::Start;
@@ -359,7 +361,20 @@ impl Core {
             let action =
                 with_store(self.records, |store| flow.poll(store, input.clone(), at)).await;
             input = match action {
-                DownloadFlowAction::Attempt { remaining } => self.attempt(offer, remaining).await,
+                DownloadFlowAction::Attempt { remaining } => {
+                    let input = self.attempt(offer, remaining).await;
+                    let failed = matches!(
+                        &input,
+                        DownloadFlowInput::AttemptEnded { result: Err(_), .. }
+                    );
+                    if self.transport.take_deferred() && failed {
+                        self.shared.waker.notify(Wake {
+                            nudge: true,
+                            ..Wake::default()
+                        });
+                    }
+                    input
+                }
                 DownloadFlowAction::Wait {
                     until,
                     error,

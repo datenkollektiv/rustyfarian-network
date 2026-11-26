@@ -41,3 +41,6 @@ tmp/*
 # Local critical-path map (/critical-path), kept off git
 docs/critical-path.md
 docs/critical-path.json
+
+# Local tracking of requests to sibling repos, kept off git
+docs/feature-requests/

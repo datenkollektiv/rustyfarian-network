@@ -15,6 +15,8 @@
 //!   (requires `embassy`; supported on `esp32c3`, `esp32c6`, `esp32`, `esp32s3`)
 //! - [`provisioning`] — SoftAP captive-portal credential provisioning
 //!   (requires `wifi` + `embassy`; supported on `esp32c3`, `esp32c6`, `esp32s3`)
+//! - [`tls`] — the TLS stack the TLS sessions share (Mbed TLS via `mbedtls-rs`, ADR 028) and the wall clock
+//!   (requires `embassy`; supported on `esp32c3`, `esp32c6`, `esp32s3`)
 //!
 //! # Feature flags
 //!
@@ -27,6 +29,8 @@
 //! | `ota` | OTA boot-slot control: mark valid, roll back, read the selected slot (implies `embassy`) |
 //! | `ota-ddi` | DDI OTA client, the only download path: record store over raw flash, shared flash handle (implies `ota`; the firmware brings the global allocator) |
 //! | `ota-ddi-insecure-http` | Lab opt-in: plain `http://` for the DDI client (implies `ota-ddi`) |
+//! | `mqtt-tls` | `mqtts://` for the MQTT client: `MqttBuilder::with_trust_anchor`, one Mbed TLS session per connection (implies `mqtt` + `tls`; `esp32c3`, `esp32c6`, `esp32s3`) |
+//! | `tls` | The shared TLS stack (Mbed TLS, its generator, the wall clock, `tls::set_wall_clock`); builds Mbed TLS from source, needs `CLANG_PATH` (implies `embassy`; enabled by `ota-ddi` and `mqtt-tls`) |
 //! | `provisioning` | SoftAP captive portal (implies `wifi` + `embassy`) |
 //! | `embassy` | Async executor + embassy-net stack |
 //! | `esp32c3` | Target chip ESP32-C3 |
@@ -39,8 +43,8 @@
 
 #![no_std]
 
-// The DDI client's JSON codec allocates; the firmware provides the global allocator (ADR 021).
-#[cfg(any(feature = "ota-ddi", test))]
+// The DDI client's JSON codec and the TLS stack allocate; the firmware provides the global allocator (ADR 021).
+#[cfg(any(feature = "ota-ddi", feature = "tls", test))]
 extern crate alloc;
 
 // ── Belt-and-braces compile-time guard ──────────────────────────────────────
@@ -78,6 +82,14 @@ pub mod ota;
 
 #[cfg(any(feature = "provisioning", test))]
 pub mod provisioning;
+
+#[cfg(any(feature = "tls", test))]
+// `ota-ddi` and `mqtt-tls` use the stack; `tls` alone compiles it unused.
+#[cfg_attr(
+    not(any(feature = "ota-ddi", feature = "mqtt-tls")),
+    allow(dead_code, unused_imports)
+)]
+pub mod tls;
 
 // ── Host critical-section implementation (tests only) ───────────────────────
 //

@@ -46,6 +46,7 @@
 //! on this one, so a step cannot deadlock. The event-loop thread only reports
 //! inputs; it never acts on the session.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -55,11 +56,13 @@ use esp_idf_svc::handle::RawHandle as _;
 use esp_idf_svc::mqtt::client::{
     EspMqttClient, EspMqttConnection, LwtConfiguration, MqttClientConfiguration,
 };
+use esp_idf_svc::tls::X509;
 use juggler::mqtt::lines::{Connecting, Reconnecting, WaitingForNetwork};
 use juggler::mqtt::{
     ConnectWorkMachine, ConnectWorkPlan, NetworkGate, SessionAction, SessionInput, SessionToken,
     WorkAction, WorkInput,
 };
+use juggler::tls::{clock_is_set, TrustAnchor};
 
 use super::connect_port::IdfConnectPort;
 use super::session::Session;
@@ -73,6 +76,12 @@ const IGNORED_IN_A_ROW_LIMIT: u32 = 16;
 /// Most inputs the runner takes between two connect steps, so a flood of
 /// inputs cannot starve the work and a pending input is seen within one step.
 const DRAIN_PER_STEP: usize = 16;
+
+/// Set once the `mqtts://` clock-gate WARN has been logged; statics reset on every boot.
+static CLOCK_NOT_SET_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Set once the `mqtts://` heap-reserve WARN has been logged; statics reset on every boot.
+static HEAP_LOW_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// One message to the runner.
 pub(super) enum Msg {
@@ -96,6 +105,10 @@ pub(super) struct ClientConfig {
     pub(super) username: Option<String>,
     pub(super) password: Option<String>,
     pub(super) lwt: Option<LwtParts>,
+    /// The one CA of an `mqtts://` session; `Some` only with an `mqtts://` URL.
+    pub(super) trust_anchor: Option<TrustAnchor>,
+    /// Free heap an `mqtts://` attempt needs, in bytes; 0 switches the check off.
+    pub(super) tls_heap_reserve: usize,
 }
 
 impl ClientConfig {
@@ -126,6 +139,9 @@ impl ClientConfig {
             lwt,
             username: self.username.as_deref(),
             password: self.password.as_deref(),
+            // The anchor is the only CA: the global CA store and the certificate
+            // bundle stay detached and the host name check stays on (defaults).
+            server_certificate: self.trust_anchor.map(|anchor| X509::pem(anchor.as_cstr())),
             ..Default::default()
         };
 
@@ -301,7 +317,15 @@ impl Runner {
     }
 
     /// Creates the client on the first attempt, reconnects it afterwards.
+    ///
+    /// An `mqtts://` attempt first passes the TLS clock gate and the heap
+    /// reserve; a refused one is reported as a failed attempt, so the machine
+    /// paces the retry.
     fn connect(&mut self) {
+        if !self.clock_gate_open() || !self.heap_gate_open() {
+            self.session.send(SessionInput::Disconnected);
+            return;
+        }
         log::info!(
             "{}",
             Connecting {
@@ -313,6 +337,43 @@ impl Runner {
             Some(handle) => kick(handle),
             None => self.create_client(),
         }
+    }
+
+    /// The wall-clock gate of an `mqtts://` attempt (`juggler::tls::clock_is_set`):
+    /// closed until the clock is set, with one WARN per boot; plain `mqtt://`
+    /// always passes.
+    fn clock_gate_open(&self) -> bool {
+        if self.config.trust_anchor.is_none() {
+            return true;
+        }
+        let open = crate::tls::wall_clock_secs().is_some_and(clock_is_set);
+        if !open && !CLOCK_NOT_SET_WARNED.swap(true, Ordering::Relaxed) {
+            log::warn!(
+                "[mqtt] mqtts:// attempt skipped: the wall clock is not set; retrying until it is (logged once per boot)"
+            );
+        }
+        open
+    }
+
+    /// The heap gate of an `mqtts://` attempt: closed while the free heap is
+    /// below [`ClientConfig::tls_heap_reserve`], with one WARN per boot; plain
+    /// `mqtt://` and a reserve of 0 always pass. It reads the free heap at the
+    /// attempt and reserves nothing: esp-mqtt allocates later, in its own task.
+    fn heap_gate_open(&self) -> bool {
+        if self.config.trust_anchor.is_none() || self.config.tls_heap_reserve == 0 {
+            return true;
+        }
+        // SAFETY: a read-only query of the heap allocator, callable from any task.
+        let free = unsafe { esp_idf_svc::sys::esp_get_free_heap_size() } as usize;
+        let open = free >= self.config.tls_heap_reserve;
+        if !open && !HEAP_LOW_WARNED.swap(true, Ordering::Relaxed) {
+            log::warn!(
+                "[mqtt] mqtts:// attempt skipped: free heap {} B is below the TLS reserve of {} B; retrying until it is not (logged once per boot)",
+                free,
+                self.config.tls_heap_reserve
+            );
+        }
+        open
     }
 
     fn create_client(&mut self) {

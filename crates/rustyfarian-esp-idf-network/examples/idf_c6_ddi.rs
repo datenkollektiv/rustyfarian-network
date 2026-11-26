@@ -11,7 +11,8 @@
 //!
 //! The example enables `ota-ddi-insecure-http`, the plain-HTTP lab opt-in of the fleet DDI profile §1, and the library logs one WARN per boot for it.
 //! Anyone on the segment can read the token and forge polls and feedback: run it only on an isolated IoT segment against a lab server.
-//! A release image leaves the feature out (TLS is the next round), and `https://` is refused until then.
+//! A release image leaves the feature out and talks `https://` only: that path is `idf_c6_ddi_tls`.
+//! An `https://` base URL works here too when `DDI_CA_CERT` is set, and never falls back to plain HTTP.
 //! The token is compiled into the image: never flash a lab image outside the lab, and rotate a token that was used over HTTP.
 //!
 //! # Fleet-side prerequisites
@@ -31,6 +32,7 @@
 //! | `MQTT_PORT` | `1883` | MQTT broker port; an invalid value falls back to 1883 with a warning |
 //! | `MQTT_PASS` | unset | MQTT password of the device user; unset sends the username alone |
 //! | `DDI_BASE_URL` | (required) | DDI base URL including the tenant, `http://<lab-host>:<port>/DEFAULT` |
+//! | `DDI_CA_CERT` | unset | PEM file of the one CA certificate, compiled in as the trust anchor; needed only for an `https://` base URL |
 //! | `DDI_CONTROLLER_ID` | (required) | Device id `^[a-z0-9][a-z0-9-]{2,19}$`, also the MQTT username and client id |
 //! | `DDI_TOKEN` | (required) | Target token, 32 to 64 lowercase hex; never logged |
 //! | `FIRMWARE_VERSION` | (required) | `MAJOR.MINOR.PATCH` of this build; `just ddi-bundle` sets it |
@@ -66,5 +68,5 @@ const _: () = assert!(Board::is_valid(BOARD));
 
 fn main() -> anyhow::Result<()> {
     let boot = Instant::now();
-    ddi_app::run(boot, BOARD)
+    ddi_app::run(boot, BOARD, ddi_app::Nudge::Plain)
 }

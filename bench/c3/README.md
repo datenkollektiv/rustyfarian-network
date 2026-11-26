@@ -17,6 +17,7 @@
 | `espnow-peer-session` | `hal_c3_espnow_peer`, `idf_c3_espnow_peer` | `PeerSession` relinks after a coordinator power cycle | C6 coordinator (IDF or esp-hal), `ESPNOW_PEER_MAC` |
 | `ddi-idf` | `idf_c3_ddi` | DDI OTA against a lab server: forced update, `up_to_date` and chip gate (1007), cancel and reset mid-download, rollback (1004) and its sticky refusal, wrong sha256 (1002), each row probed on the server | lab DDI server (`DDI_MGMT_*`), local broker, seven bundles published with `just ddi-publish`, see header |
 | `ddi-hal` | `hal_c3_ddi` | the `ddi-idf` chain step for step on the esp-hal tier, same patterns, only the example names differ | as `ddi-idf`, with `hal_*` bundles |
+| `tls-link` | `hal_c3_tls_link` | Mbed TLS draws random bytes with the radio on and after the Wi-Fi controller drop, the entropy latch sets and the socket gate refuses I/O; no TLS session (ADR 028) | none (no network, no build variables) |
 
 The scenario checks and the default-scenario checks (`espnow-power-cycle`, `espnow-peer-session`, `espnow-soak`) need different `ESPNOW_SCENARIO` settings; see the headers.
 Holding BOOT through a reset enters download mode; press RST again without BOOT.

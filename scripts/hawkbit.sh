@@ -105,6 +105,12 @@ action_up() {
             echo "Run 'just hawkbit restart' to rebind it to $port, or set LOCAL_HAWKBIT_PORT=${actual:-<its port>}." >&2
             exit 1
         fi
+        if ! docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" |
+            grep -qx 'SERVER_FORWARD_HEADERS_STRATEGY=native'; then
+            echo "Error: container $container predates the forwarded-headers setting, so it builds http links behind TLS." >&2
+            echo "Run 'just hawkbit restart' to recreate it (the in-memory database is lost)." >&2
+            exit 1
+        fi
         echo "[hawkbit] already running (container $container, listening on 127.0.0.1:$port)"
         print_use
         return 0
@@ -121,9 +127,13 @@ action_up() {
         exit 1
     fi
 
+    # hawkBit builds its DDI links from X-Forwarded-* only with this strategy, so behind the proxy's TLS listener they
+    # are https links of the device's origin. It also trusts those headers from any peer in Tomcat's internal-proxy
+    # ranges, which is safe here only because the port is loopback-bound and the proxy overwrites them.
     if ! docker run -d --name "$container" --platform linux/amd64 \
         -p "127.0.0.1:$port:8080" \
         -e JAVA_TOOL_OPTIONS="-Xms256m -Xmx768m" \
+        -e SERVER_FORWARD_HEADERS_STRATEGY=native \
         "$image" >/dev/null; then
         echo "Error: docker run failed for $image" >&2
         exit 1

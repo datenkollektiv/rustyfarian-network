@@ -1,0 +1,17 @@
+# Link probe of the esp-hal TLS stack on the C3 (ADR 028): Mbed TLS draws random bytes with the radio on and again after the Wi-Fi controller is dropped.
+# Prints `[app] TLS-LINK … PASS` (or `FAIL`) every 5 s; needs no Wi-Fi network, no broker and no build variables, and it opens no TLS session.
+# PASS covers the Mbed TLS generator callback, the entropy latch and the gate in front of the socket; it does not cover a controller dropped while a draw is running.
+examples = ["hal_c3_tls_link"]
+
+[[step]]
+say = "Wait for the probe verdict"
+expect = 'TLS-LINK .* PASS'
+reject = 'TLS-LINK .* FAIL|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 60
+arm = false       # printed right after the reset, before the step
+
+[[step]]
+say = "Leave it running for 15 s"
+arm = false
+duration = 15
+reject = 'TLS-LINK .* FAIL|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('   # ESP-ROM / rst: is a reboot

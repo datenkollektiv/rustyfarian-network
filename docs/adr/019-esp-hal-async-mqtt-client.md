@@ -108,6 +108,20 @@ Change: a polled network watch (link and IP configuration, 500 ms) races the ses
 The socket timeout (45 s by default) covers a silent broker whose TCP reset can be routed, the stall deadline (75 s by default) a dead LAN host whose reset cannot; either way the session ends within roughly 2.5 × keep-alive of the broker's last packet, and a network loss ends it within about 0.5 s of esp-radio reporting the station down.
 Non-goal: the HAL tier does not replay unacknowledged in-flight QoS 1 publishes across a clean-start reconnect (one at most is lost when the network drops, more if the broker itself dies); queue entries are kept and sent in order after the next connect.
 
+## Amendment 2026-11-30 — TLS under minimq (S3b)
+
+The out-of-scope list of v1 (Decision 6) names TLS, and this amendment supersedes that item: ADR 028 D8 adds `mqtts://` to this client as a transport under `minimq`.
+The plain `TcpSocket` path is unchanged, and `minimq` reads and writes through its `Io` trait, so the runner's connection code is generic over the transport: the plain socket or `MqttTlsStream` (`crates/rustyfarian-esp-hal-network/src/mqtt/tls.rs`).
+Each `mqtts://` connection makes one Mbed TLS session over `EntropyGate` around the runner's socket and runs one handshake with its own `connection_timeout` window (5 s by default; the DNS lookup, the TCP connect and the MQTT CONNECT each get one too, with no total budget); no MQTT byte is written before that handshake verified the broker.
+The session is dropped before `close()` aborts the socket.
+The heap admission check (`tls_heap_reserve`) runs before the TCP connect and again right before the session allocates, reads the free heap without reserving it, and does not change the connection states.
+
+Transport cancel-safety rule: the live loop drops `minimq`'s `poll()` future when a publish or a subscription wins its `select`, so no transport write may leave bytes inside the TLS layer when its future is dropped.
+A write waits for room for a whole TLS record before it hands over any byte (the record-fits rule), and a write cancelled after Mbed TLS took its bytes sets a latch that ends the session at the next I/O call, so the bytes are never sent twice.
+Reads are cancel-safe after the handshake according to a comment in `mbedtls-rs` 0.4.0 (`MBio::read`); the hardware soak has not proven that yet.
+
+The 2026-10-16 network-loss rules are meant to apply unchanged to a TLS session (socket timeout, stall deadline and the 500 ms network watch); their hardware check is owed with the S3b bench run.
+
 ## Alternatives Considered
 
 - **rust-mqtt 0.6.0** — resolves and type-checks on the same scratch crate, but leaves keepalive, reconnects and retries to the caller by design, needs an `alloc` or `bump` buffer provider, and exposes a nine-parameter `Client` type; it is a protocol toolkit, not a managed session.

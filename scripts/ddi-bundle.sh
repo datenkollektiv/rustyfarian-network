@@ -2,8 +2,8 @@
 set -euo pipefail
 # ddi-bundle.sh — build a DDI example with FIRMWARE_VERSION compiled in and write the fleet's release bundle
 # Usage: scripts/ddi-bundle.sh <example> <version> [hal_dir [idf_dir]]
-#   example: idf_{c3|c6|esp32|esp32s3}_{feature}, e.g. idf_c3_ddi, or hal_{c3|c6}_{feature}, e.g. hal_c3_ddi
-#            (the bare-metal DDI runtime has examples for the C3 and the C6 only)
+#   example: idf_{c3|c6|esp32|esp32s3}_{feature}, e.g. idf_c3_ddi, or hal_{c3|c6|esp32s3}_{feature}, e.g. hal_c3_ddi
+#            (the bare-metal DDI examples exist for the C3 and the C6, and the TLS acceptance image also for the S3)
 #   version: MAJOR.MINOR.PATCH, decimal, no leading zeros, each component at most 65535
 #
 # Writes the bundle to tmp/ddi-bundle/ under the workspace root. The directory is git-ignored, and the
@@ -22,7 +22,7 @@ set -euo pipefail
 # so a bundle never holds an image without a DDI client or one that refuses to start.
 
 usage() {
-    printf 'Usage: %s <example> <version> [hal_dir [idf_dir]]\n  example: idf_{c3|c6|esp32|esp32s3}_{feature}, e.g. idf_c3_ddi, or hal_{c3|c6}_{feature}, e.g. hal_c3_ddi\n  version: MAJOR.MINOR.PATCH, no leading zeros, each component at most 65535, e.g. 1.0.0\n' "$0" >&2
+    printf 'Usage: %s <example> <version> [hal_dir [idf_dir]]\n  example: idf_{c3|c6|esp32|esp32s3}_{feature}, e.g. idf_c3_ddi, or hal_{c3|c6|esp32s3}_{feature}, e.g. hal_c3_ddi\n  version: MAJOR.MINOR.PATCH, no leading zeros, each component at most 65535, e.g. 1.0.0\n' "$0" >&2
 }
 
 if [ $# -lt 2 ]; then
@@ -37,7 +37,7 @@ idf_dir="${4:-target/idf}"
 workspace_root="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Tier is the first '_' field of the name, chip the second; the map is the one below, plus the chip id from the
-# image header. The bare-metal tier has DDI examples for the C3 and the C6 only.
+# image header.
 tier=$(printf '%s' "$example" | cut -d_ -f1)
 chip=$(printf '%s' "$example" | cut -d_ -f2)
 case "$tier" in
@@ -62,8 +62,9 @@ case "$tier" in
         case "$chip" in
             c3)      mcu="esp32c3";  target="riscv32imc-unknown-none-elf";  chip_id=5  ;;
             c6)      mcu="esp32c6";  target="riscv32imac-unknown-none-elf"; chip_id=13 ;;
+            esp32s3) mcu="esp32s3";  target="xtensa-esp32s3-none-elf";     chip_id=9  ;;
             *)
-                printf 'Error: unknown chip "%s" in example "%s". Name must follow hal_{c3|c6}_{feature}.\n' "$chip" "$example" >&2
+                printf 'Error: unknown chip "%s" in example "%s". Name must follow hal_{c3|c6|esp32s3}_{feature}.\n' "$chip" "$example" >&2
                 usage
                 exit 1
                 ;;
@@ -119,6 +120,21 @@ token_re='^[0-9a-f]{32,64}$'
 if [[ ! "$DDI_TOKEN" =~ $token_re ]]; then
     printf 'Error: DDI_TOKEN must be 32 to 64 lowercase hex digits; the firmware refuses any other token at boot.\n' >&2
     exit 1
+fi
+
+# A TLS acceptance image reads its settings before it can skip the checks on the boot into the downloaded image,
+# so a bundle without them refuses to start there and is rolled back (examples/common/tls_acceptance.rs, from_build)
+if [[ "$example" == *_tls_acceptance ]]; then
+    clock="${DDI_WALL_CLOCK_SECS:-}"
+    wall_clock_floor=1704067200
+    if [[ ! "$clock" =~ ^[0-9]{1,19}$ ]] || (( 10#$clock < wall_clock_floor )); then
+        printf 'Error: DDI_WALL_CLOCK_SECS must be the Unix time in seconds, at or after 2024-01-01, for a TLS acceptance bundle; export DDI_WALL_CLOCK_SECS=$(date +%%s).\n' >&2
+        exit 1
+    fi
+    if [[ "${DDI_BASE_URL:-}" != https://* ]] || [ -z "${DDI_CA_CERT:-}" ]; then
+        printf 'Error: a TLS acceptance bundle needs an https:// DDI_BASE_URL and DDI_CA_CERT.\n' >&2
+        exit 1
+    fi
 fi
 
 # The bundle name is also the file name the fleet receives, so it gets the fleet's file-name rule

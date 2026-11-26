@@ -150,6 +150,7 @@ impl FailReason {
             "redirect" => FailReason::Ota(OtaError::Redirect { status: 0 }),
             "size_mismatch" => FailReason::Ota(OtaError::SizeMismatch),
             "flash_busy" => FailReason::Ota(OtaError::FlashBusy),
+            "clock_not_set" => FailReason::Ota(OtaError::ClockNotSet),
             _ => return None,
         })
     }
@@ -258,6 +259,7 @@ mod tests {
             OtaError::SizeMismatch,
             OtaError::TargetMismatch,
             OtaError::FlashBusy,
+            OtaError::ClockNotSet,
         ];
         for e in errors {
             let parsed = FailReason::from_code(e.code()).unwrap();
@@ -347,6 +349,7 @@ mod tests {
             OtaError::SizeMismatch,
             OtaError::TargetMismatch,
             OtaError::FlashBusy,
+            OtaError::ClockNotSet,
         ];
         for err in all {
             let code = err.code();

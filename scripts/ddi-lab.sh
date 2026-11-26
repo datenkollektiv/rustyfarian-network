@@ -24,6 +24,7 @@ set -euo pipefail
 #   watch [action-id]                        that line whenever it changes, polled every 2 s, until killed (a bench probe)
 #   nudge                                    publish the MQTT poll-now nudge on rustyfarian/ota/<id>/nudge
 #   proxy                                    run the lab proxy the device's DDI_BASE_URL points at (scripts/ddi-lab-proxy.py)
+#   proxy-tls <leaf>                         the same over TLS with a leaf of `just ddi-lab-ca`, e.g. valid-dns or expired
 #   proxy-wait                               wait up to 10 s until the proxy answers on loopback
 #   proxy-acquire <user>                     register <user> (a bench run, e.g. c3) and start the proxy unless it answers already
 #   proxy-release <user>                     drop <user>; the proxy is stopped once no user is left
@@ -48,6 +49,16 @@ set -euo pipefail
 #   DDI_LAB_PROXY_PORT   (proxy, default 8090) the port the device's DDI_BASE_URL names
 #   DDI_LAB_UPSTREAM     (proxy, default: the origin of DDI_MGMT_URL) where the proxy forwards to
 #   DDI_LAB_PROXY_RATE   (proxy, default 20480) artifact bytes per second, 0 = full speed
+#   DDI_LAB_PROXY_BIND   (proxy, default 0.0.0.0) the listener address: 0.0.0.0 for a device on the LAN, 127.0.0.1
+#                        for a loopback-only check (scripts/ddi-lab-tls-check.sh); proxy-wait asks loopback either way
+#   DDI_LAB_PROXY_CERT   (proxy, default: unset = plain HTTP) PEM certificate of a TLS listener; the device's
+#                        DDI_BASE_URL is then https://<name or address in the certificate>:DDI_LAB_PROXY_PORT/DEFAULT
+#   DDI_LAB_PROXY_KEY    (proxy, required with DDI_LAB_PROXY_CERT) the PEM private key of that certificate
+#   DDI_LAB_CA_DIR       (proxy-tls, default tmp/ddi-lab-ca) where `just ddi-lab-ca` wrote <leaf>.pem and <leaf>.key
+#                        (proxy-tls sets DDI_LAB_PROXY_CERT and DDI_LAB_PROXY_KEY from it)
+# With DDI_LAB_PROXY_CERT set, proxy-wait and proxy-acquire ask the health path over https and do not verify the
+# certificate: the fixed body identifies the proxy, and a refusal leaf must still count as running. An acquire that
+# finds the proxy answering in the other scheme (plain while TLS is asked for, or the reverse) is refused.
 # No credential has a default and none is printed; HTTP basic auth over plain HTTP is a lab-only setting.
 #
 # Backend assumption: the lab server is hawkBit 1.2.0 (the profile's oracle) or a Management-API-compatible server
@@ -147,8 +158,8 @@ check_version() {
 
 check_example() {
     case "$1" in
-        idf_*_* | hal_c3_* | hal_c6_*) ;;
-        *) die "example must be idf_{c3|c6|esp32|esp32s3}_{feature} or hal_{c3|c6}_{feature}, got \"$1\"" ;;
+        idf_*_* | hal_c3_* | hal_c6_* | hal_esp32s3_*) ;;
+        *) die "example must be idf_{c3|c6|esp32|esp32s3}_{feature} or hal_{c3|c6|esp32s3}_{feature}, got \"$1\"" ;;
     esac
 }
 
@@ -602,13 +613,38 @@ cmd_proxy() {
     [[ "$upstream" =~ ^http://[^/]+$ ]] || die "the proxy upstream must be a plain http://<lab-host>:<port> origin (lab only)"
     [[ "$port" =~ ^[0-9]+$ ]] || die "DDI_LAB_PROXY_PORT must be a port number"
     [[ "$rate" =~ ^[0-9]+$ ]] || die "DDI_LAB_PROXY_RATE must be bytes per second (0 = full speed)"
+    local bind="${DDI_LAB_PROXY_BIND:-0.0.0.0}"
+    [[ "$bind" == "0.0.0.0" || "$bind" == "127.0.0.1" ]] || die "DDI_LAB_PROXY_BIND must be 0.0.0.0 (LAN) or 127.0.0.1 (loopback)"
     command -v python3 >/dev/null || die "python3 is required for the proxy"
-    exec python3 -u "$workspace_root/scripts/ddi-lab-proxy.py" "$port" "$upstream" "$rate"
+    local cert="${DDI_LAB_PROXY_CERT:-}" key="${DDI_LAB_PROXY_KEY:-}"
+    if [ -z "$cert" ] && [ -z "$key" ]; then
+        exec python3 -u "$workspace_root/scripts/ddi-lab-proxy.py" "$port" "$upstream" "$rate" --bind "$bind"
+    fi
+    [ -n "$cert" ] && [ -n "$key" ] || die "DDI_LAB_PROXY_CERT and DDI_LAB_PROXY_KEY must be set together"
+    [ -f "$cert" ] || die "DDI_LAB_PROXY_CERT names no file: $cert (just ddi-lab-ca <dns-name> <ipv4> writes the lab leaves)"
+    [ -f "$key" ] || die "DDI_LAB_PROXY_KEY names no file: $key"
+    exec python3 -u "$workspace_root/scripts/ddi-lab-proxy.py" "$port" "$upstream" "$rate" --tls-cert "$cert" --tls-key "$key" --bind "$bind"
+}
+
+cmd_proxy_tls() {
+    local leaf="${1:-}" dir="${DDI_LAB_CA_DIR:-$workspace_root/tmp/ddi-lab-ca}"
+    [[ "$leaf" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die "usage: ddi-lab.sh proxy-tls <leaf> (a leaf of just ddi-lab-ca, e.g. valid-dns)"
+    case "$dir" in /*) ;; *) dir="$workspace_root/$dir" ;; esac
+    [ -f "$dir/$leaf.pem" ] && [ -f "$dir/$leaf.key" ] || die "no leaf \"$leaf\" in $dir; run: just ddi-lab-ca <dns-name> <ipv4>"
+    DDI_LAB_PROXY_CERT="$dir/$leaf.pem" DDI_LAB_PROXY_KEY="$dir/$leaf.key" cmd_proxy
 }
 
 # Whether the DDI lab proxy itself listens on the port: its health path answers with a fixed body no other server sends.
+# Over TLS the certificate is not verified (-k): the proxy may run with a refusal leaf, and the fixed body is the check.
+proxy_scheme="http"
+proxy_other_scheme="https"
+if [ -n "${DDI_LAB_PROXY_CERT:-}" ]; then
+    proxy_scheme="https"
+    proxy_other_scheme="http"
+fi
+# proxy_healthy <port> [scheme]
 proxy_healthy() {
-    [ "$(curl -s --max-time 2 "http://127.0.0.1:$1/ddi-lab-proxy/health" || true)" = "ddi-lab-proxy" ]
+    [ "$(curl -sk --max-time 2 "${2:-$proxy_scheme}://127.0.0.1:$1/ddi-lab-proxy/health" || true)" = "ddi-lab-proxy" ]
 }
 
 cmd_proxy_wait() {
@@ -654,7 +690,11 @@ proxy_acquire() {
         echo "proxy already answers on 127.0.0.1:$port, shared with: $(ls "$proxy_users" | tr '\n' ' ')"
         return 0
     fi
-    code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
+    if proxy_healthy "$port" "$proxy_other_scheme"; then
+        rm -f "$proxy_users/$1"
+        die "the DDI lab proxy on 127.0.0.1:$port answers over $proxy_other_scheme, this run asks for $proxy_scheme (DDI_LAB_PROXY_CERT): stop that proxy or set DDI_LAB_PROXY_PORT"
+    fi
+    code="$(curl -sk -o /dev/null --max-time 2 -w '%{http_code}' "$proxy_scheme://127.0.0.1:$port/" || true)"
     if [ "$code" != "000" ] && [ -n "$code" ]; then
         rm -f "$proxy_users/$1"
         die "127.0.0.1:$port answers HTTP $code but is not the DDI lab proxy (or one started before it had a health path): stop that listener or set DDI_LAB_PROXY_PORT"
@@ -708,6 +748,7 @@ case "$command" in
     watch) cmd_watch "$@" ;;
     nudge) require_controller; publish_nudge ;;
     proxy) cmd_proxy "$@" ;;
+    proxy-tls) cmd_proxy_tls "$@" ;;
     proxy-wait) cmd_proxy_wait "$@" ;;
     proxy-acquire) proxy_locked proxy_acquire "${1:-}" ;;
     proxy-release) proxy_locked proxy_release "${1:-}" ;;

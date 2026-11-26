@@ -1505,6 +1505,41 @@ mod tests {
     }
 
     #[test]
+    fn a_nudge_during_the_download_moves_the_poll_and_keeps_the_download() {
+        let (_kv, mut s) = store();
+        let mut w = worker(false);
+        downloading(&mut w, &mut s);
+        let nudge = Wake {
+            nudge: true,
+            ..Wake::default()
+        };
+        assert_eq!(
+            w.poll(&mut s, WorkerInput::Woken(nudge), at(3)),
+            WorkerAction::Sleep {
+                until: Some(secs(10))
+            }
+        );
+        assert_eq!(
+            w.poll(&mut s, WorkerInput::Woken(Wake::default()), at(10)),
+            WorkerAction::Send(DdiRequest::Poll)
+        );
+        w.poll(
+            &mut s,
+            WorkerInput::PollAnswered {
+                outcome: status(200, POLL_CANCEL),
+                admission_open: true,
+            },
+            at(10),
+        );
+        w.poll(&mut s, WorkerInput::Answered(status(200, CANCEL)), at(10));
+        assert_eq!(
+            w.poll(&mut s, WorkerInput::DownloadRunning(true), at(10)),
+            WorkerAction::RequestStop,
+            "the download is still recorded, so the cancel goes through CheckDownload"
+        );
+    }
+
+    #[test]
     fn a_cancel_after_the_download_ended_looks_up_without_it() {
         let (_kv, mut s) = store();
         let mut w = worker(false);

@@ -12,7 +12,8 @@
 //!
 //! The example enables `ota-ddi-insecure-http`, the plain-HTTP lab opt-in of the fleet DDI profile §1, and the library logs one WARN per boot for it.
 //! Anyone on the segment can read the token and forge polls and feedback: run it only on an isolated IoT segment against a lab server.
-//! A release image leaves the feature out (TLS is the next round, on both tiers), and `https://` is refused until then.
+//! A release image leaves the feature out and talks `https://` only, which needs a wall clock this tier has no source for yet; `hal_c3_tls_acceptance` sets one when the image is built.
+//! The ESP-IDF tier serves HTTPS (`idf_c3_ddi_tls`).
 //! The token is compiled into the image: never flash a lab image outside the lab, and rotate a token that was used over HTTP.
 //!
 //! # Fleet-side prerequisites
@@ -74,9 +75,11 @@ async fn main(spawner: Spawner) {
 
     let peripherals = esp_hal::init(esp_hal::Config::default());
 
-    // Same 72 KiB internal-RAM heap as the other ESP32-C3 examples; the DDI transport takes 8 KiB
-    // of socket buffers from it, and each request up to 4 KiB of body and 8 KiB of response.
-    esp_alloc::heap_allocator!(size: 72 * 1024);
+    // 104 KiB of internal RAM: the 72 KiB of the other ESP32-C3 examples plus 32 KiB for one TLS
+    // session (a 16 KiB inbound and a 2 KiB outbound record buffer, the handshake state); an
+    // estimate until the first handshake on hardware. The DDI transport takes 8 KiB of socket
+    // buffers from it, and each request up to 4 KiB of body and 8 KiB of response.
+    esp_alloc::heap_allocator!(size: 104 * 1024);
 
     // The firmware owns the scheduler (ADR 021): started first, so the boot instant of the
     // health policy is taken before Wi-Fi.
@@ -84,5 +87,14 @@ async fn main(spawner: Spawner) {
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     let boot = Instant::now();
 
-    ddi_app::run(spawner, boot, BOARD, peripherals.WIFI, peripherals.FLASH).await
+    ddi_app::run(
+        spawner,
+        boot,
+        BOARD,
+        ddi_app::Nudge::Plain,
+        peripherals.WIFI,
+        peripherals.FLASH,
+        async |_| Ok(()),
+    )
+    .await
 }

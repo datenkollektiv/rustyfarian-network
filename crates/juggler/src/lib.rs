@@ -13,7 +13,8 @@
 //! | `lora` | `lora` | `heapless`, `nb`, `lorawan-device`, `sx126x`, `embedded-hal` |
 //! | `espnow` | `espnow` | none (implies wifi, for the country channel set) |
 //! | `ota` | `ota` (incl. `ota::persist`, `ota::health`, `FailReason`, `RollbackReason`) | `heapless`, `sha2` |
-//! | `ota-ddi` | `ota::ddi` | `serde`, `serde_json`, `zeroize` (implies `ota`, needs `alloc`) |
+//! | `ota-ddi` | `ota::ddi` | `serde`, `serde_json`, `zeroize` (implies `ota` and `tls`, needs `alloc`) |
+//! | `tls` | `tls::ServerName` (the rest of `tls` is always compiled) | none (needs `alloc`) |
 //! | `ota-flash-kv` | `ota::persist::FlashKv` | `embedded-storage` (implies `ota`, no `alloc`) |
 //! | `provisioning` | `provisioning` | `heapless`, `zeroize` (implies wifi+mqtt) |
 //! | `flash-store` | `provisioning::flash_store` | `embedded-storage` (implies `provisioning`) |
@@ -98,10 +99,11 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 // alloc is needed in tests (provisioning + espnow mocks use alloc::format! etc.)
-// and by the `ota-ddi` JSON types (String, serde_json).
+// and by the `ota-ddi` JSON types (String, serde_json), and by `tls::ServerName` (`tls`).
 #[cfg(any(
     test,
     feature = "ota-ddi",
+    feature = "tls",
     feature = "std",
     all(feature = "mock", feature = "mqtt")
 ))]
@@ -117,6 +119,7 @@ pub mod backoff;
 // The device identity grammar of the fleet DDI profile, shared by `ota::ddi` and `provisioning`.
 pub mod identity;
 pub mod status_colors;
+pub mod tls;
 #[cfg(feature = "std")]
 pub mod wait_list;
 pub mod waker_slots;

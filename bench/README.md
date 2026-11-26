@@ -8,7 +8,7 @@ The runner is [`rustyfarian-bench`](https://github.com/datenkollektiv/rustyfaria
 |:-----------------------------------|:-----------------|:---------------|
 | ESP32-C3 SuperMini                 | [c3/](c3/)       | open           |
 | ESP32-C6-DevKitC-1                 | [c6/](c6/)       | open           |
-| CrowPanel 1.28" HMI (S3)           | [s3/](s3/)       | open           |
+| ESP32-S3 DevKit                    | [s3/](s3/)       | open           |
 | ESP32 WROOM-32 DevKit / Feather V2 | [esp32/](esp32/) | open           |
 
 ## Usage
@@ -90,4 +90,4 @@ creation_rules:
 - A step that needs a person and has no `confirm` carries `attended = true`, or `--unattended` waits on it until it times out.
 - No step waits for Enter: keep `arm = false`, so the board's reaction is judged even when it comes before any keypress.
 - `{…}` in any string is a runner placeholder (`board`, `chip`, `example`, `mac`, `port`); write shell variables as `$VAR` and move awk or other brace syntax into a script under `scripts/`.
-- A second board of the same chip (e.g. the Heltec V3 beside the CrowPanel) needs its `mac` pinned in `bench.toml`.
+- A second board of the same chip (e.g. the Heltec V3 beside the S3 DevKit) needs its `mac` pinned in `bench.toml`.

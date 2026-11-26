@@ -21,7 +21,7 @@ checks = ["connect", "mqtt-lwt", "mqtt"]
 
 [boards.s3]
 chip = "esp32s3"
-name = "CrowPanel 1.28\" HMI (ESP32-S3)"
+name = "ESP32-S3 DevKit (USB and COM sockets, 16 MB flash)"
 checks = ["connect", "mqtt-lwt", "mqtt-scenarios", "suspend"]   # then provision and soak by name
 
 [boards.esp32]

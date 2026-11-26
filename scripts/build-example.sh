@@ -151,6 +151,12 @@ case "$prefix" in
             *) printf 'Unknown chip "%s" in example "%s". Name must follow hal_{c3|c6|esp32|esp32s3}_{name}.\n' "$chip" "$example" >&2; exit 1 ;;
         esac
 
+        # An ota-ddi or mqtt-tls build compiles Mbed TLS with a clang that has the riscv32 and xtensa back ends (scripts/esp-clang.sh)
+        if printf '%s' "$hal_features" | grep -Eq "ota-ddi|mqtt-tls"; then
+            CLANG_PATH="$("$SCRIPT_DIR/esp-clang.sh" path)"
+            export CLANG_PATH
+        fi
+
         printf 'Building %s for bare-metal %s (MCU=%s)...\n' "$example" "$target" "$mcu"
 
         # Build commands differ by chip: esp32 requires Xtensa toolchain

@@ -60,6 +60,10 @@ pub enum OtaError {
     ///
     /// It goes away when the other download ends, so the DDI retry policy treats it as transient.
     FlashBusy,
+    /// The TLS connect of a download was refused before any network I/O because the wall clock is not set (`juggler::ota::ddi::tls_clock_gate`); nothing was written to flash.
+    ///
+    /// It goes away once the clock is set, so the DDI retry policy treats it as transient; at the download deadline it is reported with profile code 1001.
+    ClockNotSet,
 }
 
 impl OtaError {
@@ -97,6 +101,7 @@ impl OtaError {
             OtaError::SizeMismatch => "size_mismatch",
             OtaError::TargetMismatch => "target_mismatch",
             OtaError::FlashBusy => "flash_busy",
+            OtaError::ClockNotSet => "clock_not_set",
         }
     }
 }
@@ -120,6 +125,7 @@ impl fmt::Display for OtaError {
             OtaError::SizeMismatch => write!(f, "Download length differs from the artifact size"),
             OtaError::TargetMismatch => write!(f, "Image header targets a different chip"),
             OtaError::FlashBusy => write!(f, "Flash held by another download"),
+            OtaError::ClockNotSet => write!(f, "TLS connect refused: wall clock not set"),
         }
     }
 }
@@ -155,7 +161,7 @@ mod tests {
     /// The published wire contract as fixed strings, independent of `code()`.
     /// Changing a string here is a breaking change for every backend.
     /// `DownloadFailed` and `Redirect` appear twice: the status never changes the code.
-    const GOLDEN: [(OtaError, &str); 16] = [
+    const GOLDEN: [(OtaError, &str); 17] = [
         (OtaError::ServerUnreachable, "server_unreachable"),
         (OtaError::DownloadFailed { status: 404 }, "download_failed"),
         (OtaError::DownloadFailed { status: 0 }, "download_failed"),
@@ -172,6 +178,7 @@ mod tests {
         (OtaError::SizeMismatch, "size_mismatch"),
         (OtaError::TargetMismatch, "target_mismatch"),
         (OtaError::FlashBusy, "flash_busy"),
+        (OtaError::ClockNotSet, "clock_not_set"),
     ];
 
     /// Marks the variant of `err` as covered.
@@ -181,7 +188,7 @@ mod tests {
     /// arm, the arm's new index overflows `covered` (rejected at build time by
     /// the deny-by-default `unconditional_panic` lint) until the array grows,
     /// and `golden_covers_every_variant` fails until `GOLDEN` gets a row.
-    fn mark(err: &OtaError, covered: &mut [bool; 14]) {
+    fn mark(err: &OtaError, covered: &mut [bool; 15]) {
         match err {
             OtaError::ServerUnreachable => covered[0] = true,
             OtaError::DownloadFailed { .. } => covered[1] = true,
@@ -197,12 +204,13 @@ mod tests {
             OtaError::SizeMismatch => covered[11] = true,
             OtaError::TargetMismatch => covered[12] = true,
             OtaError::FlashBusy => covered[13] = true,
+            OtaError::ClockNotSet => covered[14] = true,
         }
     }
 
     #[test]
     fn golden_covers_every_variant() {
-        let mut covered = [false; 14];
+        let mut covered = [false; 15];
         for (err, _) in &GOLDEN {
             mark(err, &mut covered);
         }

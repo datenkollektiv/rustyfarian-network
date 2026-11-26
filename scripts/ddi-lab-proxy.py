@@ -1,13 +1,27 @@
 #!/usr/bin/env python3
-"""Lab reverse proxy between a DDI device and the lab DDI server (plain HTTP, lab only).
+"""Lab reverse proxy between a DDI device and the lab DDI server (plain HTTP, or TLS with a lab leaf; lab only).
 
-Usage: ddi-lab-proxy.py PORT UPSTREAM_ORIGIN [BYTES_PER_SECOND]
+Usage: ddi-lab-proxy.py PORT UPSTREAM_ORIGIN [BYTES_PER_SECOND] [--tls-cert FILE --tls-key FILE] [--bind ADDRESS]
+
+The listener binds 0.0.0.0 by default, so a device on the LAN reaches it; --bind 127.0.0.1 keeps it on loopback,
+which the loopback checks use (the DDI forwarding route is then not reachable from other hosts).
+
+Without --tls-cert the listener is plain HTTP. With --tls-cert and --tls-key (PEM, both or neither) it speaks TLS
+only, TLS 1.2 as the floor, and presents that certificate; the device's DDI_BASE_URL is then https://, the proxy
+sends X-Forwarded-Proto: https, and hawkBit builds https links. The upstream stays plain HTTP either way. A failed
+handshake is logged as one line with the TLS library's reason (the alert the client sent, e.g.
+TLSV1_ALERT_UNKNOWN_CA); a client that completes the handshake and then drops the connection, as curl does for a
+name mismatch, leaves no such line. Each connection ends with a TLS close_notify. `just ddi-lab-ca` writes a
+throwaway CA and leaves.
 
 The device's DDI_BASE_URL names this proxy (http://<this host>:PORT/DEFAULT), and every request
 is forwarded to UPSTREAM_ORIGIN (http://host:port) with the client's Host header kept, so a server
 that builds its links from the request host (hawkBit) answers with links back to the proxy; in a
 JSON body the upstream origin text is rewritten to the proxy's, for a server that builds links from
 a configured base. The device's origin check then passes, because every link names its base.
+The proxy also sends X-Forwarded-Proto, -Host and -Port for the listener the device reached, so hawkBit
+(SERVER_FORWARD_HEADERS_STRATEGY=native, scripts/hawkbit.sh) builds https links behind a TLS listener;
+any X-Forwarded-*, Forwarded or X-Real-IP header from the device is dropped first, so it cannot forge them.
 
 Artifact bodies (a path with /artifacts/) are sent at BYTES_PER_SECOND (default 20480, 0 = full
 speed), so the bench's cancel-mid-download and reboot-mid-download rows have a window to act in.
@@ -25,9 +39,11 @@ the port is never taken for this proxy. The Authorization header passes through 
 logged; log lines carry only the method, the path, the status and the byte count. Runs with
 python3 -u, so each line is flushed.
 """
+import argparse
 import http.client
 import io
 import re
+import ssl
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +54,10 @@ TAMPER_OFFSET = 65536
 TAMPER_SUFFIX = "-tampered.bin"
 HEALTH_PATH = "/ddi-lab-proxy/health"
 HEALTH_BODY = b"ddi-lab-proxy\n"
+# Seconds a TLS handshake may wait for the client's next bytes before the connection is dropped.
+HANDSHAKE_TIMEOUT = 30
+# Seconds the closing close_notify may take.
+CLOSE_TIMEOUT = 2
 DDI_PATH = re.compile(r"^/[^/]+/controller/v1/")
 HOP_BY_HOP = {
     "connection",
@@ -49,6 +69,8 @@ HOP_BY_HOP = {
     "transfer-encoding",
     "upgrade",
 }
+# Forwarding headers a device could send to forge its origin; X-Forwarded-* is matched by prefix.
+FORWARDING = {"forwarded", "x-real-ip"}
 
 
 def error_detail(e):
@@ -57,6 +79,14 @@ def error_detail(e):
     if isinstance(e, OSError) and e.strerror:
         return f"{type(e).__name__}: {e.strerror}"
     return type(e).__name__
+
+
+def handshake_error_detail(e):
+    """A log-safe description of a failed TLS handshake: the TLS library's reason code when it gave one."""
+    reason = getattr(e, "reason", None)
+    if reason:
+        return f"{type(e).__name__}: {reason}"
+    return error_detail(e)
 
 
 def has_dot_segment(path):
@@ -68,9 +98,29 @@ def has_dot_segment(path):
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
-    port = int(sys.argv[1])
-    upstream = sys.argv[2].rstrip("/")
-    rate = int(sys.argv[3]) if len(sys.argv) > 3 else 20480
+    parser = argparse.ArgumentParser(
+        usage="ddi-lab-proxy.py PORT UPSTREAM_ORIGIN [BYTES_PER_SECOND] [--tls-cert FILE --tls-key FILE] [--bind ADDRESS]"
+    )
+    parser.add_argument("port", type=int)
+    parser.add_argument("upstream")
+    parser.add_argument("rate", type=int, nargs="?", default=20480)
+    parser.add_argument("--tls-cert")
+    parser.add_argument("--tls-key")
+    parser.add_argument("--bind", default="0.0.0.0", choices=["0.0.0.0", "127.0.0.1"])
+    args = parser.parse_args()
+    port = args.port
+    upstream = args.upstream.rstrip("/")
+    rate = args.rate
+    if bool(args.tls_cert) != bool(args.tls_key):
+        sys.exit("--tls-cert and --tls-key must be given together")
+    tls = None
+    if args.tls_cert:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        try:
+            tls.load_cert_chain(args.tls_cert, args.tls_key)
+        except (OSError, ssl.SSLError) as e:
+            sys.exit(f"cannot load the TLS certificate and key: {handshake_error_detail(e)}")
     parts = urlsplit(upstream)
     if parts.scheme != "http" or not parts.hostname:
         sys.exit(f"UPSTREAM_ORIGIN must be http://host[:port], got {upstream!r}")
@@ -79,6 +129,31 @@ def main():
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # The scheme of the listener the device reached, sent upstream as X-Forwarded-Proto.
+        scheme = "https" if tls else "http"
+
+        def handle(self):
+            # The handshake runs here, on the connection's own thread, so a slow client never blocks the accept loop.
+            if tls:
+                try:
+                    self.request.settimeout(HANDSHAKE_TIMEOUT)
+                    self.request.do_handshake()
+                    self.request.settimeout(None)
+                except OSError as e:
+                    self.log_message("TLS handshake failed: %s", handshake_error_detail(e))
+                    return
+            super().handle()
+
+        def finish(self):
+            super().finish()
+            if tls:
+                # End the session with close_notify, as a TLS server does; a client that reads to the end of the
+                # stream would otherwise see a truncated connection only behind this proxy.
+                try:
+                    self.request.settimeout(CLOSE_TIMEOUT)
+                    self.request.unwrap()
+                except (OSError, ValueError):
+                    pass
 
         def log_message(self, fmt, *args):
             print(f"[ddi-proxy] {fmt % args}", file=sys.stderr)
@@ -110,7 +185,7 @@ def main():
             headers = {}
             for key, value in self.headers.items():
                 low = key.lower()
-                if low in HOP_BY_HOP or low == "accept-encoding":
+                if low in HOP_BY_HOP or low in FORWARDING or low.startswith("x-forwarded-") or low == "accept-encoding":
                     continue
                 headers[key] = value
             # ESP-IDF can omit a non-default listener port from Host, but hawkBit builds DDI links from it.
@@ -119,6 +194,9 @@ def main():
             if urlsplit("//" + host).port is None:
                 host = f"{host}:{port}"
             headers["Host"] = host
+            headers["X-Forwarded-Proto"] = self.scheme
+            headers["X-Forwarded-Host"] = host
+            headers["X-Forwarded-Port"] = str(port)
             headers["Connection"] = "close"
             conn = http.client.HTTPConnection(up_host, up_port, timeout=60)
             try:
@@ -158,7 +236,7 @@ def main():
                     self.send_error(502, "upstream unreachable")
                     return
                 if upstream_bytes in data:
-                    public = ("http://" + host).encode()
+                    public = f"{self.scheme}://{host}".encode()
                     data = data.replace(upstream_bytes, public)
                     notes.append("links rewritten")
                 source = io.BytesIO(data)
@@ -231,9 +309,12 @@ def main():
         allow_reuse_address = True
         daemon_threads = True
 
-    with Server(("0.0.0.0", port), Handler) as server:
+    with Server((args.bind, port), Handler) as server:
+        if tls:
+            server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        listener = f" (TLS 1.2 or newer, certificate {args.tls_cert})" if tls else ""
         print(
-            f"[ddi-proxy] listening on 0.0.0.0:{port}, forwarding to {upstream}, artifacts at "
+            f"[ddi-proxy] listening on {args.bind}:{port}{listener}, forwarding to {upstream}, artifacts at "
             f"{rate or 'full speed'}{' B/s' if rate else ''}, {TAMPER_SUFFIX} corrupted at byte {TAMPER_OFFSET}",
             file=sys.stderr,
         )

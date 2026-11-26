@@ -107,7 +107,8 @@ impl ProfileCode {
                 OtaError::ServerUnreachable
                 | OtaError::DownloadFailed { .. }
                 | OtaError::DownloadTimeout
-                | OtaError::SizeMismatch => Some(ProfileCode::Transfer),
+                | OtaError::SizeMismatch
+                | OtaError::ClockNotSet => Some(ProfileCode::Transfer),
                 OtaError::ChecksumMismatch => Some(ProfileCode::Checksum),
                 OtaError::VersionInvalid => Some(ProfileCode::Device),
                 OtaError::FlashWriteFailed
@@ -136,7 +137,7 @@ mod tests {
     use ProfileCode::{Checksum, Deployment, Device, Flash, Policy, Transfer};
 
     /// Every `FailReason` variant and every `OtaError` inside `Ota`, with the exact code.
-    const TABLE: [(FailReason, Option<ProfileCode>); 37] = [
+    const TABLE: [(FailReason, Option<ProfileCode>); 38] = [
         (FailReason::CommandInvalid, None),
         (FailReason::Busy, None),
         (FailReason::WorkerUnavailable, Some(Device)),
@@ -189,6 +190,7 @@ mod tests {
         (FailReason::Ota(OtaError::SizeMismatch), Some(Transfer)),
         (FailReason::Ota(OtaError::TargetMismatch), Some(Policy)),
         (FailReason::Ota(OtaError::FlashBusy), Some(Flash)),
+        (FailReason::Ota(OtaError::ClockNotSet), Some(Transfer)),
     ];
 
     #[test]

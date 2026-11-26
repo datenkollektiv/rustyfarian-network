@@ -1,4 +1,4 @@
-# Shared-app MQTT scenarios on the CrowPanel S3, both tiers (T5b, R1, and the
+# Shared-app MQTT scenarios on the S3 DevKit, both tiers (T5b, R1, and the
 # startup-message check); the suspend demo (R3, `wait_suspended`) is the `suspend` check.
 # Both examples run examples-shared/lwt_app.rs, so one set of steps judges both tiers (log prefix `[app]`).
 # Steps follow docs/runbooks/esp-hal-mqtt-hardware-test.md (T1, T4, T5b) and

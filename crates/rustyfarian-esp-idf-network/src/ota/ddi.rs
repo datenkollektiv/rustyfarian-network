@@ -16,11 +16,25 @@
 //! Every wait is clipped to the time left, and every body read fits it, so a server that trickles the body cannot hold the caller past the deadline.
 //! The connect, the request body send and the header fetch each make one or more transport waits of at most the time left when they start; a server that trickles its headers can still overrun the deadline, as on the firmware download.
 //!
-//! # Plain HTTP and TLS
+//! # TLS and plain HTTP
+//!
+//! HTTPS is the default: an `https://` base URL needs the one trust anchor of the image ([`DdiTransportConfig::with_trust_anchor`], a [`TrustAnchor`] from `include_str!`), else [`DdiTransportError::NoTrustAnchor`].
+//! The anchor is the only certificate the connection trusts: every request hands it to `esp_http_client` as its CA, and neither the global CA store nor the certificate bundle is attached.
+//! `esp_http_client` (esp-tls over mbedTLS) verifies the server's chain against it and the certificate against the host of the base URL; this transport never sets `skip_cert_common_name_check`, and esp-idf-svc offers no way to.
+//! The mbedTLS of ESP-IDF v5 and later has no protocol below TLS 1.2, so TLS 1.2 is the minimum by construction; TLS 1.3 needs `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3`.
+//! A handshake that fails (an untrusted CA, a wrong name, an expired certificate) ends the request with [`DdiTransportError::ServerUnreachable`] (`OtaError::ServerUnreachable` on a download) before the request head, so the token is not sent, and nothing is ever retried over plain HTTP.
+//!
+//! The image must be built with `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`, or mbedTLS ignores the validity dates of every certificate.
+//! ESP-IDF leaves that option off by default, so a build without it has no usable TLS here: an `https://` base URL is refused with [`DdiTransportError::TlsUnavailable`], and so is a build with `CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY`.
+//! `sdkconfig.ota.defaults` at the workspace root sets the option for the OTA examples.
+//!
+//! Before every TLS connect, reconnects and download retries included, the wall clock must be set and at or after [`WALL_CLOCK_FLOOR_SECS`] ([`tls_clock_gate`]).
+//! A refused connect is [`DdiTransportError::ClockNotSet`] (`OtaError::ClockNotSet` on a download) with no network I/O; the poll loop treats it as an unreachable server and polls again, a download retries it until its deadline, and one WARN per boot names the case.
+//! The app starts SNTP.
 //!
 //! An `http://` base URL is refused unless the `ota-ddi-insecure-http` feature is enabled; that build logs a WARN once per boot, and release images leave the feature out.
-//! An `https://` base URL is refused with [`DdiTransportError::TlsUnavailable`] until the TLS round (one compiled-in trust anchor and a build-time clock floor) lands.
-//! ESP-IDF's `esp_http_client` prints the whole request header block, `Authorization` included, at DEBUG: keep `CONFIG_LOG_MAXIMUM_LEVEL` at INFO or below.
+//! An `https://` base URL never falls back to plain HTTP, with or without that feature.
+//! ESP-IDF's `esp_http_client` prints the whole request header block, `Authorization` included, at DEBUG: keep `CONFIG_LOG_MAXIMUM_LEVEL` at INFO or below, and leave `CONFIG_MBEDTLS_DEBUG` off.
 //!
 //! # Runtime
 //!
@@ -39,7 +53,8 @@
 //! - `ota-worker` owns the poll machine, the cancel machine, the verdict sender and every feedback: it polls, retrieves and admits a deployment, answers a cancel and delivers the persisted verdict.
 //! - `ota-download` is spawned per admitted attempt with its own OTA session and its own cancel switch; the worker keeps polling meanwhile, and the offer gate stays closed while the attempt exists.
 //!
-//! The thread stacks ([`DdiStacks`]) are provisional until they are measured under TLS; [`DdiHandle::stack_high_water`] reports what each thread has used.
+//! Both threads run the mbedTLS handshake of an `https://` base URL on their own stack.
+//! The thread stacks ([`DdiStacks`], 16 KiB each) are provisional until they are measured under TLS on hardware (S4); [`DdiHandle::stack_high_water`] reports what each thread has used.
 //!
 //! # Health policy
 //!
@@ -68,11 +83,8 @@
 //!
 //! # Wall clock
 //!
-//! ESP-IDF boots at 1970, so a clock below [`WALL_CLOCK_FLOOR_SECS`] counts as unset: a `Retry-After` date is then ignored and a feedback carries no timestamp, until SNTP sets the clock.
-//!
-//! The esp-hal tier has no DDI transport, no DDI runtime and no `DdiNudge` yet (ADR 022 gap); it will land the same names as `async fn`.
+//! ESP-IDF boots at 1970, so a clock below [`WALL_CLOCK_FLOOR_SECS`] counts as unset: a `Retry-After` date is then ignored, a feedback carries no timestamp and every TLS connect is refused, until SNTP sets the clock.
 
-#[cfg(feature = "ota-ddi-insecure-http")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -80,8 +92,9 @@ use embedded_svc::http::Headers;
 use esp_idf_svc::http::client::{Configuration, EspHttpConnection, FollowRedirectsPolicy};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::sys::EspError;
+use esp_idf_svc::tls::X509;
 
-use juggler::ota::ddi::{is_redirect, ControllerId, EndpointError, ResponseBody, Scheme};
+use juggler::ota::ddi::{is_redirect, select_security, ControllerId, EndpointError, ResponseBody};
 use juggler::ota::{classify_read_error, read_bounded, UrlForLog};
 
 pub use juggler::ota::ddi::wire::{
@@ -89,11 +102,12 @@ pub use juggler::ota::ddi::wire::{
     ProfileCode, MAX_RESPONSE_BYTES,
 };
 pub use juggler::ota::ddi::{
-    BodyFailure, CheckedUrl, DdiEndpoint, DdiResponse, DdiToken, DdiTokenError, RequestOutcome,
-    RetryAfter, UrlRefusal, MAX_REQUEST_BYTES,
+    tls_clock_gate, DdiTransportConfig, DdiTransportError, TransportSecurity, TrustAnchor,
+    TrustAnchorError, DEFAULT_DEADLINE, DEFAULT_TIMEOUT, MAX_TRUST_ANCHOR_BYTES,
 };
 pub use juggler::ota::ddi::{
-    DdiTransportConfig, DdiTransportError, DEFAULT_DEADLINE, DEFAULT_TIMEOUT,
+    BodyFailure, CheckedUrl, DdiEndpoint, DdiResponse, DdiToken, DdiTokenError, RequestOutcome,
+    RetryAfter, UrlRefusal, MAX_REQUEST_BYTES,
 };
 
 use super::downloader::{is_read_timeout, set_wait, FirmwareResponse, HTTP_RX_BUFFER_SIZE};
@@ -129,8 +143,13 @@ const READ_CHUNK: usize = 512;
 const WRITE_CHUNK: usize = 1024;
 
 /// Set once the plain-HTTP WARN has been logged; statics reset on every boot.
-#[cfg(feature = "ota-ddi-insecure-http")]
 static INSECURE_HTTP_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Set once the clock-gate WARN has been logged; statics reset on every boot.
+static CLOCK_NOT_SET_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this image can verify a server certificate in full; without it an `https://` base URL is refused ([`DdiTransportError::TlsUnavailable`]).
+use crate::tls::TLS_AVAILABLE;
 
 /// Experimental: API may change before 1.0.
 ///
@@ -142,12 +161,17 @@ static INSECURE_HTTP_WARNED: AtomicBool = AtomicBool::new(false);
 /// ```rust,no_run
 /// use rustyfarian_esp_idf_network::ota::ddi::{DdiToken, DdiTransport, DdiTransportConfig};
 ///
+/// use rustyfarian_esp_idf_network::ota::ddi::TrustAnchor;
+///
+/// // The one CA certificate of the fleet, compiled into the image.
+/// // In firmware: `concat!(include_str!("ca.pem"), "\0").as_bytes()`.
+/// const CA_PEM: &[u8] = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n\0";
+/// let anchor = TrustAnchor::from_pem(CA_PEM).unwrap();
 /// let token = DdiToken::parse("0123456789abcdef0123456789abcdef").unwrap();
-/// let transport = DdiTransport::new(DdiTransportConfig::new(
-///     "http://192.168.1.10:8080/DEFAULT",
-///     "dev-1",
-///     token,
-/// ))
+/// let transport = DdiTransport::new(
+///     DdiTransportConfig::new("https://ddi.example/DEFAULT", "dev-1", token)
+///         .with_trust_anchor(anchor),
+/// )
 /// .unwrap();
 /// let response = transport.poll().unwrap();
 /// log::info!("poll answered {}", response.status);
@@ -156,6 +180,7 @@ static INSECURE_HTTP_WARNED: AtomicBool = AtomicBool::new(false);
 pub struct DdiTransport {
     endpoint: DdiEndpoint,
     token: DdiToken,
+    security: TransportSecurity,
     timeout: Duration,
     deadline: Duration,
 }
@@ -165,8 +190,9 @@ impl DdiTransport {
     ///
     /// Validates the base URL and the controller id and takes the token.
     ///
+    /// An `https://` base URL needs the trust anchor of the configuration, else [`DdiTransportError::NoTrustAnchor`], and an image built with `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`, else [`DdiTransportError::TlsUnavailable`] (see the module docs).
     /// An `http://` base URL is refused with [`DdiTransportError::InsecureHttp`] unless the `ota-ddi-insecure-http` feature is enabled, which logs a WARN on the first such transport of the boot.
-    /// An `https://` base URL is refused with [`DdiTransportError::TlsUnavailable`] until the DDI transport gains TLS.
+    /// Nothing is sent, and the wall clock is not read here: the clock gate runs before each connect.
     pub fn new(config: DdiTransportConfig) -> Result<Self, DdiTransportError> {
         let controller_id = ControllerId::parse(&config.controller_id)?;
         let endpoint = DdiEndpoint::new(&config.base_url, &controller_id).inspect_err(|e| {
@@ -174,13 +200,31 @@ impl DdiTransport {
                 log::warn!("DDI base URL refused: {case}");
             }
         })?;
-        match endpoint.scheme() {
-            Scheme::Https => return Err(DdiTransportError::TlsUnavailable),
-            Scheme::Http => allow_plain_http(&config.base_url)?,
+        let security = select_security(
+            endpoint.scheme(),
+            cfg!(feature = "ota-ddi-insecure-http"),
+            TLS_AVAILABLE,
+            config.trust_anchor,
+        )
+        .inspect_err(|e| {
+            if *e == DdiTransportError::TlsUnavailable {
+                log::error!(
+                    "DDI over HTTPS refused: this image cannot check certificate dates (build it with CONFIG_MBEDTLS_HAVE_TIME_DATE=y and without CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY)"
+                );
+            }
+        })?;
+        if security == TransportSecurity::PlainHttp
+            && !INSECURE_HTTP_WARNED.swap(true, Ordering::Relaxed)
+        {
+            log::warn!(
+                "DDI transport uses insecure HTTP: {} (ota-ddi-insecure-http lab build; logged once per boot)",
+                UrlForLog(&config.base_url)
+            );
         }
         Ok(Self {
             endpoint,
             token: config.token,
+            security,
             timeout: config.timeout,
             deadline: config.deadline,
         })
@@ -279,7 +323,14 @@ impl DdiTransport {
         log::info!("DDI download from {}", UrlForLog(url.as_str()));
         let authorization = self.token.authorization();
         session.fetch_and_apply_with(sha256, Some(size), cancel, |timeout| {
-            open_download(url.as_str(), authorization.expose(), timeout, retry_after)
+            self.connect_gate().map_err(|_| OtaError::ClockNotSet)?;
+            open_download(
+                url.as_str(),
+                authorization.expose(),
+                self.security,
+                timeout,
+                retry_after,
+            )
         })
     }
 
@@ -294,6 +345,19 @@ impl DdiTransport {
             log::warn!("DDI link refused: {case}");
             DdiTransportError::ForeignOrigin
         })
+    }
+
+    /// The wall-clock gate before a connect ([`TransportSecurity::connect_gate`]): a TLS connect is refused until the clock is set, with one WARN per boot; plain HTTP always passes.
+    fn connect_gate(&self) -> Result<(), DdiTransportError> {
+        self.security
+            .connect_gate(crate::tls::wall_clock_secs())
+            .inspect_err(|_| {
+                if !CLOCK_NOT_SET_WARNED.swap(true, Ordering::Relaxed) {
+                    log::warn!(
+                        "DDI TLS connect refused: the wall clock is not set (waiting for SNTP; logged once per boot)"
+                    );
+                }
+            })
     }
 
     /// The wait of the next network operation of a request that began at `start`: the per-operation timeout clipped to the time left of the deadline.
@@ -329,7 +393,7 @@ impl DdiTransport {
         Ok(())
     }
 
-    /// One request on its own client: send, read the status and headers, refuse a redirect, then read the capped body inside the deadline.
+    /// One request on its own client: pass the clock gate, send, read the status and headers, refuse a redirect, then read the capped body inside the deadline.
     fn request(
         &self,
         method: Method,
@@ -339,6 +403,7 @@ impl DdiTransport {
         if body.is_some_and(|b| b.len() > MAX_REQUEST_BYTES) {
             return Err(DdiTransportError::RequestTooLarge);
         }
+        self.connect_gate()?;
         let start = Instant::now();
         let authorization = self.token.authorization();
         let length = body.map(|b| b.len().to_string());
@@ -351,7 +416,8 @@ impl DdiTransport {
             headers.push(("Content-Length", length));
         }
 
-        let mut conn = open(method, url, &headers, wait_for(self.budget(start))).map_err(|e| {
+        let wait = wait_for(self.budget(start));
+        let mut conn = open(method, url, &headers, self.security, wait).map_err(|e| {
             log::error!("DDI request to {} failed: {:?}", UrlForLog(url), e);
             head_error(&e)
         })?;
@@ -453,29 +519,16 @@ fn head_error(e: &EspError) -> DdiTransportError {
     }
 }
 
-/// Refuses plain HTTP unless this is a lab build, which warns once per boot.
-#[cfg(feature = "ota-ddi-insecure-http")]
-fn allow_plain_http(base_url: &str) -> Result<(), DdiTransportError> {
-    if !INSECURE_HTTP_WARNED.swap(true, Ordering::Relaxed) {
-        log::warn!(
-            "DDI transport uses insecure HTTP: {} (ota-ddi-insecure-http lab build; logged once per boot)",
-            UrlForLog(base_url)
-        );
-    }
-    Ok(())
-}
-
-/// Refuses plain HTTP unless this is a lab build, which warns once per boot.
-#[cfg(not(feature = "ota-ddi-insecure-http"))]
-fn allow_plain_http(_base_url: &str) -> Result<(), DdiTransportError> {
-    Err(DdiTransportError::InsecureHttp)
-}
-
 /// A new client that never follows a redirect, with the request sent.
+///
+/// For [`TransportSecurity::Tls`] the anchor is the client's only CA (`cert_pem`): the global CA store and the certificate bundle stay detached, and the host name check of `esp_http_client` stays on.
+/// A plain-HTTP client gets no certificate.
+/// The scheme of `url` always matches `security`: every URL is built from the base URL that selected it, or passed the origin check against it.
 fn open(
     method: Method,
     url: &str,
     headers: &[(&str, &str)],
+    security: TransportSecurity,
     timeout: Duration,
 ) -> Result<EspHttpConnection, EspError> {
     // esp-idf-svc casts the milliseconds to the C `int` unchecked, so clamp them first.
@@ -485,6 +538,11 @@ fn open(
         buffer_size: Some(HTTP_RX_BUFFER_SIZE),
         buffer_size_tx: Some(HTTP_TX_BUFFER_SIZE),
         follow_redirects_policy: FollowRedirectsPolicy::FollowNone,
+        server_certificate: security
+            .trust_anchor()
+            .map(|anchor| X509::pem(anchor.as_cstr())),
+        use_global_ca_store: false,
+        crt_bundle_attach: None,
         ..Default::default()
     };
     let mut conn = EspHttpConnection::new(&config)?;
@@ -499,6 +557,7 @@ fn open(
 fn open_download(
     url: &str,
     authorization: &str,
+    security: TransportSecurity,
     timeout: Duration,
     retry_after: &mut Option<RetryAfter>,
 ) -> Result<FirmwareResponse, OtaError> {
@@ -506,7 +565,7 @@ fn open_download(
         ("Authorization", authorization),
         ("Accept", "application/octet-stream"),
     ];
-    let mut conn = open(Method::Get, url, &headers, timeout).map_err(|e| {
+    let mut conn = open(Method::Get, url, &headers, security, timeout).map_err(|e| {
         log::error!("DDI download request to {} failed: {:?}", UrlForLog(url), e);
         classify_read_error(is_read_timeout(e.code()))
     })?;

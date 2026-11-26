@@ -20,7 +20,7 @@ Domain and chip features are **independently opt-in**; `default = []` means you 
 | `espnow`       | ESP-NOW driver `EspHalEspNow` (ADR 020)                   | Yes                | Implies `wifi` + `embassy`; `esp32c3`/`esp32c6` only. |
 | `lora`         | Synchronous LoRa radio stub (hardware driver in progress) | No                 | Non-async; blocking radio via embedded-hal.           |
 | `ota`          | OTA boot-slot control (mark valid, roll back)             | Yes                | Downloads need `ota-ddi`.                             |
-| `ota-ddi`      | DDI (hawkBit DDI v1) OTA client (ADR 027)                 | Yes                | No TLS yet: `http://` needs `ota-ddi-insecure-http`.  |
+| `ota-ddi`      | DDI (hawkBit DDI v1) OTA client (ADR 027)                 | Yes                | Build tools below; `https://` over Mbed TLS (ADR 028), `http://` needs `ota-ddi-insecure-http`. |
 | `provisioning` | Async SoftAP captive-portal provisioning                  | Yes                | Requires `wifi` + `embassy`; NVS storage (RISC-V).    |
 
 ### Dependency pins and MSRV
@@ -86,6 +86,11 @@ rustyfarian-esp-hal-network = { git = "https://github.com/datenkollektiv/rustyfa
 # SoftAP provisioning on ESP32-C3
 rustyfarian-esp-hal-network = { version = "0.8", features = ["provisioning", "esp32c3", "embassy", "rt"] }
 ```
+
+The `ota-ddi` feature builds Mbed TLS from source through `mbedtls-rs` `=0.4.0` (ADR 028), so a build for `esp32c3`, `esp32c6` or `esp32s3` with `ota-ddi` needs a clang that has that target's back end, CMake 3.19 or newer and `make` (ninja is optional).
+Point `CLANG_PATH` at such a clang, or run `just setup clang` in the repository to install Espressif's esp-clang.
+Builds without `ota-ddi` need none of these tools.
+The classic `esp32` with `ota-ddi` has not been built yet.
 
 ## Example: Async Wi-Fi Connect
 

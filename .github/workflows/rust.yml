@@ -169,4 +169,26 @@ jobs:
 
       - uses: extractions/setup-just@v4
 
+      # esp-clang for the Mbed TLS build of the ota-ddi lint: the esp toolchain ships no clang, so `scripts/esp-clang.sh install` puts it
+      # into its default directory (this job has no ESP-IDF, so nothing else lives there).
+      # The pinned release is named in scripts/esp-clang.sh, so hashing that file keys the cache on the version.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.espressif/tools/esp-clang
+          key: esp-clang-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/esp-clang.sh') }}
+
+      # The Mbed TLS build needs CMake 3.19 or newer and make: the GitHub image ships both, the `act` image has no cmake.
+      - name: Install cmake if missing
+        run: |
+          if ! command -v cmake >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y cmake make
+          fi
+
+      # The install half of `just setup clang`, without its closing `just doctor` (a workstation report).
+      - name: Install esp-clang
+        run: |
+          scripts/esp-clang.sh install
+          scripts/esp-clang.sh cmake
+
       - run: just ci-clippy-hal

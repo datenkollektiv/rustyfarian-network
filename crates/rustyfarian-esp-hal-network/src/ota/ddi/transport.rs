@@ -14,18 +14,21 @@ use embassy_time::{with_timeout, Instant};
 use juggler::ota::ddi::wire::{ActionId, ConfigData, Feedback, Href};
 use juggler::ota::ddi::{
     is_redirect, DdiEndpoint, DdiResponse, DdiToken, DdiTransportConfig, DdiTransportError,
-    RetryAfter,
+    RetryAfter, TlsFailure, TransportSecurity, TrustAnchor,
 };
 use juggler::ota::download::ImageChip;
 use juggler::ota::{OtaError, UrlForLog};
 
 use super::plan::{self, DdiGate, Planned};
 use super::resolve::{resolve, ResolveError};
-use crate::ota::http::async_client::send_and_read_head;
-use crate::ota::http::ddi::{request_head, BodyReader, ACCEPT_JSON};
+use super::session::{self, TlsConnection};
+use super::slot::TlsSlot;
+use crate::ota::http::async_client::{read_body, send_and_read_head};
+use crate::ota::http::ddi::{request_head, ACCEPT_JSON};
 use crate::ota::http::parse_url;
-use crate::ota::manager::{to_core, to_embassy, DdiFetch};
+use crate::ota::manager::{to_core, to_embassy, DdiConnection, DdiFetch};
 use crate::ota::{EspHalOtaManager, OtaCancel, TARGET_CHIP};
+use crate::tls::wall_clock_secs;
 
 /// Receive buffer of the request socket: holds a JSON response while the transport copies it out.
 const REQUEST_RX_BYTES: usize = 2048;
@@ -35,8 +38,6 @@ const REQUEST_TX_BYTES: usize = 1024;
 const DOWNLOAD_RX_BYTES: usize = 4096;
 /// Transmit buffer of the download socket: the GET head, a link of up to 512 bytes and the token.
 const DOWNLOAD_TX_BYTES: usize = 1024;
-/// Bytes asked for per body read of a JSON response; the read buffer lives in the request future.
-const READ_CHUNK: usize = 512;
 /// How long a request waits for its FIN or RST to leave before it returns.
 const CLOSE_FLUSH_WAIT: embassy_time::Duration = embassy_time::Duration::from_millis(500);
 
@@ -60,7 +61,9 @@ impl SocketBuffers {
 /// The async esp-hal DDI transport: one method per DDI endpoint, each one request with no decisions, with the names, arguments and results of the ESP-IDF tier's blocking `DdiTransport` (ADR 022, ADR 027).
 ///
 /// [`new`](Self::new) takes the station [`Stack`] besides the configuration, and the transport owns its sockets: one buffer set for the JSON requests and one for the artifact download, allocated once there (2 KiB + 1 KiB for the requests, 4 KiB + 1 KiB for the download: 8 KiB of heap).
-/// A request and a download may run at once (the DDI runtime polls while it downloads); two requests, or two downloads, wait for each other.
+/// Over `http://` a request and a download may run at once (the DDI runtime polls while it downloads).
+/// Over `https://` only one TLS session runs at a time: the download waits for a running request, and a request while the download holds the session fails at once with `ServerUnreachable` (logged as deferred, nothing sent).
+/// Two requests, or two downloads, wait for each other.
 /// Each request needs two TCP sockets' worth of `StackResources` in total with the download, which the `ota-ddi` feature adds to `wifi::STA_SOCKET_COUNT`.
 ///
 /// Per request the transport allocates the request head (under 1 KiB, holding the token; freed, not zeroed), the encoded feedback or configData body (at most 4 KiB) and the response body (at most 8 KiB).
@@ -68,7 +71,9 @@ impl SocketBuffers {
 ///
 /// No public method takes a URL string, a header or an HTTP method: every URL is built from the configured base, or rebuilt from a server link after the origin check (fleet DDI profile §2).
 /// Redirects are never followed: a 3xx other than 304 is [`DdiTransportError::Redirect`].
-/// An `http://` base URL needs the `ota-ddi-insecure-http` feature (WARN once per boot); `https://` is refused with [`DdiTransportError::TlsUnavailable`] until the TLS round lands, as on the ESP-IDF tier.
+/// An `http://` base URL needs the `ota-ddi-insecure-http` feature (WARN once per boot).
+/// An `https://` base URL runs over the TLS session of this tier (ADR 028, `mbedtls-rs`) and never falls back to plain HTTP.
+/// The configuration carries the trust anchor, and every connect passes the wall-clock gate, which reads the clock the app sets with `set_wall_clock`.
 ///
 /// # Time limits
 ///
@@ -89,11 +94,13 @@ impl SocketBuffers {
 pub struct DdiTransport {
     endpoint: DdiEndpoint,
     token: DdiToken,
+    security: TransportSecurity,
     timeout: Duration,
     deadline: Duration,
     stack: Stack<'static>,
     requests: Mutex<CriticalSectionRawMutex, SocketBuffers>,
     downloads: Mutex<CriticalSectionRawMutex, SocketBuffers>,
+    tls_slot: TlsSlot,
 }
 
 impl fmt::Debug for DdiTransport {
@@ -101,6 +108,7 @@ impl fmt::Debug for DdiTransport {
         f.debug_struct("DdiTransport")
             .field("endpoint", &self.endpoint)
             .field("token", &self.token)
+            .field("security", &self.security)
             .field("timeout", &self.timeout)
             .field("deadline", &self.deadline)
             .finish_non_exhaustive()
@@ -122,7 +130,7 @@ impl DdiTransport {
     /// Validates the base URL and the controller id, takes the token and allocates the socket buffers; nothing is sent.
     ///
     /// An `http://` base URL is refused with [`DdiTransportError::InsecureHttp`] unless the `ota-ddi-insecure-http` feature is enabled, which logs a WARN on the first such transport of the boot.
-    /// An `https://` base URL is refused with [`DdiTransportError::TlsUnavailable`] until the DDI transport gains TLS.
+    /// An `https://` base URL without a trust anchor in the configuration is refused with [`DdiTransportError::NoTrustAnchor`].
     pub fn new(
         config: DdiTransportConfig,
         stack: Stack<'static>,
@@ -136,12 +144,19 @@ impl DdiTransport {
         Self {
             endpoint: accepted.endpoint,
             token: accepted.token,
+            security: accepted.security,
             timeout: accepted.timeout,
             deadline: accepted.deadline,
             stack,
             requests: Mutex::new(SocketBuffers::new(REQUEST_RX_BYTES, REQUEST_TX_BYTES)),
             downloads: Mutex::new(SocketBuffers::new(DOWNLOAD_RX_BYTES, DOWNLOAD_TX_BYTES)),
+            tls_slot: TlsSlot::new(),
         }
+    }
+
+    /// Whether a request was deferred for the TLS session since the last call; clears the flag.
+    pub(crate) fn take_deferred(&self) -> bool {
+        self.tls_slot.take_deferred()
     }
 
     /// Experimental: API may change before 1.0.
@@ -241,19 +256,87 @@ impl DdiTransport {
             log::error!("DDI download: {} is not a known image chip", TARGET_CHIP);
             return Err(OtaError::TargetMismatch);
         };
+        plan::connect_gate(self.security, wall_clock_secs()).map_err(|_| OtaError::ClockNotSet)?;
+        if !plan::scheme_fits(self.security, url.as_str()) {
+            log::error!(
+                "DDI download from {} not started: the scheme does not fit the transport security",
+                UrlForLog(url.as_str())
+            );
+            return Err(OtaError::ServerUnreachable);
+        }
         log::info!("DDI download from {}", UrlForLog(url.as_str()));
+        // The waits for the socket buffers and the TLS session come before the manager's clock starts: each is bounded by what is left of the
+        // download's deadline, and their time goes to this call's clock (`DdiFetch::spent`), never to the manager's configured deadline.
+        let entered = Instant::now();
+        let total = manager.deadline_total();
+        let gate = DdiGate { size, chip };
         let authorization = self.token.authorization();
-        let mut buffers = self.downloads.lock().await;
+        let Some(mut buffers) = within(total, entered, self.downloads.lock()).await else {
+            return Err(manager.end_before_start(gate, sha256, cancel, to_core(entered.elapsed())));
+        };
         let SocketBuffers { rx, tx } = &mut *buffers;
         let mut socket = TcpSocket::new(self.stack, rx, tx);
-        let fetch = DdiFetch {
+        let mut fetch = DdiFetch {
             stack: self.stack,
             url: &url,
             authorization: authorization.expose(),
-            gate: DdiGate { size, chip },
+            gate,
             retry_after,
+            spent: Duration::ZERO,
         };
-        manager.fetch_ddi(&mut socket, fetch, sha256, cancel).await
+        let result = match self.security {
+            TransportSecurity::PlainHttp => {
+                fetch.spent = to_core(entered.elapsed());
+                manager.fetch_ddi(&mut socket, fetch, sha256, cancel).await
+            }
+            TransportSecurity::Tls(anchor) => {
+                let name = session::server_name(self.endpoint.host())
+                    .map_err(TlsFailure::download_error)?;
+                let _slot = match self.tls_slot.try_claim() {
+                    Some(guard) => guard,
+                    None => {
+                        log::info!("DDI download waits for the TLS session of a request");
+                        let Some(guard) = within(total, entered, self.tls_slot.claim()).await
+                        else {
+                            return Err(manager.end_before_start(
+                                gate,
+                                sha256,
+                                cancel,
+                                to_core(entered.elapsed()),
+                            ));
+                        };
+                        guard
+                    }
+                };
+                // The TLS setup runs before the manager's first step, so an accepted cancel or a deadline the waits used up ends
+                // the call here first, the way that step would end it, and a setup failure cannot hide either.
+                let spent = to_core(entered.elapsed());
+                if cancel.is_requested() || total.is_some_and(|total| spent >= total) {
+                    return Err(manager.end_before_start(gate, sha256, cancel, spent));
+                }
+                let mut connection = TlsConnection::new(&mut socket, anchor, &name)
+                    .map_err(TlsFailure::download_error)?;
+                fetch.spent = to_core(entered.elapsed());
+                let result = manager
+                    .fetch_ddi(&mut connection, fetch, sha256, cancel)
+                    .await;
+                if result.is_ok() {
+                    let _ = with_timeout(CLOSE_FLUSH_WAIT, connection.close()).await;
+                    result
+                } else if connection.clock_refused() {
+                    Err(OtaError::ClockNotSet)
+                } else {
+                    session::note_entropy_loss();
+                    result
+                }
+            }
+        };
+        // A failed download aborted its connection; a finished one still owes the server the TCP close, which dropping the socket would not send.
+        if result.is_ok() {
+            socket.close();
+            let _ = with_timeout(CLOSE_FLUSH_WAIT, socket.flush()).await;
+        }
+        result
     }
 
     /// The wait of the next network operation of a request that began at `start`: the per-operation timeout clipped to the time left of the deadline; [`DdiTransportError::Timeout`] once the deadline passed.
@@ -268,14 +351,37 @@ impl DdiTransport {
         }
     }
 
-    /// One planned request on the request socket: resolve, connect, send, read the head, refuse a redirect, then read the capped body inside the deadline.
+    /// One planned request on the request socket: pass the clock gate, resolve, connect (with the TLS handshake on a TLS transport), send, read the head, refuse a redirect, then read the capped body inside the deadline.
     async fn request(&self, planned: Planned) -> Result<DdiResponse, DdiTransportError> {
+        plan::connect_gate(self.security, wall_clock_secs())?;
         let start = Instant::now();
         let Planned { method, url, body } = planned;
         let parsed = parse_url(&url).map_err(|e| {
             log::error!("DDI request to {} not sent: {:?}", UrlForLog(&url), e);
             DdiTransportError::ServerUnreachable
         })?;
+        if !plan::scheme_fits(self.security, &url) {
+            log::error!(
+                "DDI request to {} not sent: the scheme does not fit the transport security",
+                UrlForLog(&url)
+            );
+            return Err(DdiTransportError::ServerUnreachable);
+        }
+        let mut buffers = self.requests.lock().await;
+        let _slot = match self.security {
+            TransportSecurity::Tls(_) => match self.tls_slot.try_claim() {
+                Some(guard) => Some(guard),
+                None => {
+                    self.tls_slot.note_deferred();
+                    log::info!(
+                        "[ota] DDI request to {} deferred: the download holds the TLS session",
+                        UrlForLog(&url)
+                    );
+                    return Err(DdiTransportError::ServerUnreachable);
+                }
+            },
+            TransportSecurity::PlainHttp => None,
+        };
         let body = body.unwrap_or_default();
         let authorization = self.token.authorization();
         let head = request_head(
@@ -301,11 +407,15 @@ impl DdiTransport {
             start,
         };
 
-        let mut buffers = self.requests.lock().await;
         log::info!("[ota] DDI request: socket buffers taken, connecting");
         let SocketBuffers { rx, tx } = &mut *buffers;
         let mut socket = TcpSocket::new(self.stack, rx, tx);
-        let result = self.exchange(&mut socket, &exchange).await;
+        let result = match self.security {
+            TransportSecurity::PlainHttp => self.exchange(&mut socket, &exchange).await,
+            TransportSecurity::Tls(anchor) => {
+                self.exchange_tls(&mut socket, anchor, &exchange).await
+            }
+        };
         if result.is_ok() {
             socket.close();
         } else {
@@ -315,14 +425,43 @@ impl DdiTransport {
         result
     }
 
-    /// The exchange of [`request`](Self::request) on a fresh socket.
-    async fn exchange(
+    /// The exchange of [`request`](Self::request) over TLS: the session of this connect on the fresh socket, then [`exchange`](Self::exchange) on it, and the close-notify after a complete response.
+    ///
+    /// A connect that cannot start (the host is no server name, no entropy, the instance is taken, the setup failed) is [`DdiTransportError::ServerUnreachable`] like a failed handshake, and nothing is sent; the cause is logged by its case.
+    async fn exchange_tls(
         &self,
         socket: &mut TcpSocket<'_>,
+        anchor: TrustAnchor,
+        x: &Exchange<'_>,
+    ) -> Result<DdiResponse, DdiTransportError> {
+        let name =
+            session::server_name(self.endpoint.host()).map_err(TlsFailure::transport_error)?;
+        let mut connection =
+            TlsConnection::new(socket, anchor, &name).map_err(TlsFailure::transport_error)?;
+        let result = self.exchange(&mut connection, x).await;
+        if result.is_ok() {
+            let _ = with_timeout(CLOSE_FLUSH_WAIT, connection.close()).await;
+        } else if connection.clock_refused() {
+            return Err(DdiTransportError::ClockNotSet);
+        } else {
+            session::note_entropy_loss();
+        }
+        result
+    }
+
+    /// The exchange of [`request`](Self::request) on a fresh connection: the connect (over TLS with the handshake), then [`converse`](Self::converse) on it.
+    async fn exchange<C: DdiConnection>(
+        &self,
+        connection: &mut C,
         x: &Exchange<'_>,
     ) -> Result<DdiResponse, DdiTransportError> {
         let url = UrlForLog(x.url);
-        match with_timeout(to_embassy(self.wait(x.start)?), socket.connect(x.endpoint)).await {
+        match with_timeout(
+            to_embassy(self.wait(x.start)?),
+            connection.connect(x.endpoint),
+        )
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 log::error!("DDI request to {} failed: connect {:?}", url, e);
@@ -334,9 +473,19 @@ impl DdiTransport {
             }
         }
         log::info!("[ota] DDI request: connected, sending");
+        self.converse(connection, x).await
+    }
+
+    /// The request and its response on a connected stream: the TCP socket of a plain-HTTP request, or a TLS session over it (ADR 028).
+    async fn converse<S: embedded_io_async::Read + embedded_io_async::Write>(
+        &self,
+        stream: &mut S,
+        x: &Exchange<'_>,
+    ) -> Result<DdiResponse, DdiTransportError> {
+        let url = UrlForLog(x.url);
         let head = match with_timeout(
             to_embassy(self.wait(x.start)?),
-            send_and_read_head(socket, &[x.head, x.body]),
+            send_and_read_head(stream, &[x.head, x.body]),
         )
         .await
         {
@@ -370,28 +519,29 @@ impl DdiTransport {
                 failure,
             }
         };
-        let mut reader = BodyReader::new(head.framing).map_err(failed)?;
-        let mut chunk = [0u8; READ_CHUNK];
-        while !reader.is_done() {
-            let Ok(wait) = self.wait(x.start) else {
-                return Err(failed(juggler::ota::ddi::BodyFailure::Timeout));
-            };
-            match with_timeout(to_embassy(wait), socket.read(&mut chunk)).await {
-                Err(_) => return Err(failed(juggler::ota::ddi::BodyFailure::Timeout)),
-                Ok(Err(_)) => {
-                    return Err(failed(juggler::ota::ddi::BodyFailure::ServerUnreachable))
-                }
-                Ok(Ok(0)) => break,
-                Ok(Ok(n)) => {
-                    reader.feed(&chunk[..n]).map_err(failed)?;
-                }
-            }
-        }
-        let body = reader.finish().map_err(failed)?;
+        let wait = || self.wait(x.start).ok().map(to_embassy);
+        let body = read_body(stream, head.framing, wait)
+            .await
+            .map_err(failed)?;
         Ok(DdiResponse {
             status,
             retry_after,
             body,
         })
+    }
+}
+
+/// Awaits `future` within the deadline `total` minus the time since `entered`; `None` once that is used up, and without a deadline it waits as long as it takes.
+async fn within<F: core::future::Future>(
+    total: Option<Duration>,
+    entered: Instant,
+    future: F,
+) -> Option<F::Output> {
+    match total {
+        None => Some(future.await),
+        Some(total) => {
+            let left = total.saturating_sub(to_core(entered.elapsed()));
+            with_timeout(to_embassy(left), future).await.ok()
+        }
     }
 }

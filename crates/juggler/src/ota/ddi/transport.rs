@@ -1,17 +1,18 @@
-//! The tier-neutral parts of a DDI transport (ADR 027): its configuration, its error, the scheme gate and the stack marks of a DDI runtime.
+//! The tier-neutral parts of a DDI transport (ADR 027): its configuration, its error and the stack marks of a DDI runtime.
 //!
 //! Both tiers' `DdiTransport` take a [`DdiTransportConfig`], fail with a [`DdiTransportError`] and map that error onto the [`RequestOutcome`] the DDI machine takes ([`DdiTransportError::into_outcome`]); the ESP-IDF tier re-exports these items from its `ota::ddi` module, and so does the esp-hal tier.
-//! [`check_scheme`] is the rule both tiers apply to the base URL's scheme: plain HTTP only in a lab build, HTTPS refused until the TLS round lands.
+//! The rule both tiers apply to the base URL's scheme is [`select_security`](super::select_security) in the `tls` module next to this one: HTTPS with the one compiled-in trust anchor, plain HTTP only in a lab build.
 
 use alloc::string::String;
 use core::fmt;
 use core::time::Duration;
 
-use super::endpoint::{EndpointError, Scheme, UrlRefusal};
+use super::endpoint::{EndpointError, UrlRefusal};
 use super::response::{BodyFailure, RequestOutcome, RetryAfter};
 use super::token::DdiToken;
 use super::wire::FeedbackError;
 use crate::ota::UrlForLog;
+use crate::tls::TrustAnchor;
 
 /// Experimental: API may change before 1.0.
 ///
@@ -25,16 +26,20 @@ pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Experimental: API may change before 1.0.
 ///
-/// What a tier's `DdiTransport` is built from: the server, the device and its token.
+/// What a tier's `DdiTransport` is built from: the server, the device, its token and, for `https://`, the one trust anchor.
 ///
-/// `Debug` prints the base URL through [`UrlForLog`] (no userinfo, query or fragment) and the token as `DdiToken(Secret(<redacted>))`.
+/// `Debug` prints the base URL through [`UrlForLog`] (no userinfo, query or fragment), the token as `DdiToken(Secret(<redacted>))` and the trust anchor by its length.
 ///
 /// ```
-/// use juggler::ota::ddi::{DdiToken, DdiTransportConfig, DEFAULT_TIMEOUT};
+/// use juggler::ota::ddi::{DdiToken, DdiTransportConfig, TrustAnchor, DEFAULT_TIMEOUT};
 ///
+/// // In firmware: `concat!(include_str!("ca.pem"), "\0").as_bytes()`.
+/// const CA_PEM: &[u8] = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n\0";
 /// let token = DdiToken::parse("0123456789abcdef0123456789abcdef").unwrap();
-/// let config = DdiTransportConfig::new("http://192.168.1.10:8080/DEFAULT", "dev-1", token);
+/// let config = DdiTransportConfig::new("https://ddi.example/DEFAULT", "dev-1", token)
+///     .with_trust_anchor(TrustAnchor::from_pem(CA_PEM).unwrap());
 /// assert_eq!(config.timeout, DEFAULT_TIMEOUT);
+/// assert!(config.trust_anchor.is_some());
 /// assert!(!format!("{config:?}").contains("0123456789abcdef"));
 /// ```
 pub struct DdiTransportConfig {
@@ -44,6 +49,8 @@ pub struct DdiTransportConfig {
     pub controller_id: String,
     /// The per-device target token, sent as `Authorization: TargetToken <token>`.
     pub token: DdiToken,
+    /// The one trust anchor of an `https://` base URL, fixed when the image is built; `None` is accepted only with an `http://` base URL in a lab build.
+    pub trust_anchor: Option<TrustAnchor>,
     /// The wait of one network operation of a request; the transport's `download` uses the OTA session's (or manager's) timeout instead.
     pub timeout: Duration,
     /// The total time of one request; the transport's `download` uses the OTA session's (or manager's) deadline instead.
@@ -53,7 +60,7 @@ pub struct DdiTransportConfig {
 impl DdiTransportConfig {
     /// Experimental: API may change before 1.0.
     ///
-    /// A configuration with the [`DEFAULT_TIMEOUT`] and the [`DEFAULT_DEADLINE`].
+    /// A configuration with the [`DEFAULT_TIMEOUT`] and the [`DEFAULT_DEADLINE`], and without a trust anchor ([`with_trust_anchor`](Self::with_trust_anchor)).
     pub fn new(
         base_url: impl Into<String>,
         controller_id: impl Into<String>,
@@ -63,9 +70,21 @@ impl DdiTransportConfig {
             base_url: base_url.into(),
             controller_id: controller_id.into(),
             token,
+            trust_anchor: None,
             timeout: DEFAULT_TIMEOUT,
             deadline: DEFAULT_DEADLINE,
         }
+    }
+
+    /// Experimental: API may change before 1.0.
+    ///
+    /// Sets the one trust anchor an `https://` base URL is verified against.
+    ///
+    /// The anchor is `'static`: it is compiled into the image and no provisioning input can replace it (ADR 027).
+    #[must_use]
+    pub fn with_trust_anchor(mut self, trust_anchor: TrustAnchor) -> Self {
+        self.trust_anchor = Some(trust_anchor);
+        self
     }
 
     /// Experimental: API may change before 1.0.
@@ -93,6 +112,7 @@ impl fmt::Debug for DdiTransportConfig {
             .field("base_url", &format_args!("{}", UrlForLog(&self.base_url)))
             .field("controller_id", &self.controller_id)
             .field("token", &self.token)
+            .field("trust_anchor", &self.trust_anchor)
             .field("timeout", &self.timeout)
             .field("deadline", &self.deadline)
             .finish()
@@ -103,7 +123,9 @@ impl fmt::Debug for DdiTransportConfig {
 ///
 /// Why a tier's `DdiTransport` could not be built or a request failed.
 /// Carries no URL, header or token text.
-/// The enum is `#[non_exhaustive]`: the TLS round adds variants, so a `match` outside this crate needs a wildcard arm.
+/// The enum is `#[non_exhaustive]`: a later round may add variants, so a `match` outside this crate needs a wildcard arm.
+///
+/// A TLS handshake that fails (an untrusted CA, a name that does not match, an expired certificate, a protocol below TLS 1.2) is [`ServerUnreachable`](Self::ServerUnreachable): no request and no token were sent, and nothing is retried over plain HTTP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DdiTransportError {
@@ -113,8 +135,14 @@ pub enum DdiTransportError {
     InvalidControllerId,
     /// An `http://` base URL in a build without the `ota-ddi-insecure-http` feature.
     InsecureHttp,
-    /// An `https://` base URL: TLS for the DDI transport has not landed yet.
+    /// An `https://` base URL in a build whose DDI transport has no usable TLS stack: an ESP-IDF image built without certificate date checks (`CONFIG_MBEDTLS_HAVE_TIME_DATE`).
     TlsUnavailable,
+    /// An `https://` base URL without a trust anchor in the configuration ([`DdiTransportConfig::with_trust_anchor`]).
+    NoTrustAnchor,
+    /// A TLS connect was refused before any network I/O because the wall clock is not set, or is below [`WALL_CLOCK_FLOOR_SECS`](super::WALL_CLOCK_FLOOR_SECS) ([`tls_clock_gate`](super::tls_clock_gate)).
+    ///
+    /// It has no wire code: the poll loop treats it as an unreachable server and polls again, and inside an action it becomes 1001 once the download deadline passes (fleet DDI profile §1, §4).
+    ClockNotSet,
     /// A server link that failed the origin check (fleet DDI profile §2): outside the configured scheme, host and port, or not of the accepted URL shape; no request was made, and the case was logged as a WARN.
     ForeignOrigin,
     /// The server answered with this 3xx status; redirects are never followed.
@@ -149,7 +177,15 @@ impl fmt::Display for DdiTransportError {
             DdiTransportError::InsecureHttp => {
                 f.write_str("DDI over plain HTTP needs the ota-ddi-insecure-http feature")
             }
-            DdiTransportError::TlsUnavailable => f.write_str("DDI over HTTPS is not available yet"),
+            DdiTransportError::TlsUnavailable => {
+                f.write_str("DDI over HTTPS is not available in this build")
+            }
+            DdiTransportError::NoTrustAnchor => {
+                f.write_str("DDI over HTTPS needs the compiled-in trust anchor")
+            }
+            DdiTransportError::ClockNotSet => {
+                f.write_str("DDI TLS connect refused: wall clock not set")
+            }
             DdiTransportError::ForeignOrigin => f.write_str("DDI link refused by the origin check"),
             DdiTransportError::Redirect { status } => {
                 write!(f, "DDI request redirected with status {status}")
@@ -173,6 +209,7 @@ impl DdiTransportError {
     /// The tier-neutral form of a failed request that the DDI machine takes ([`RequestOutcome`]), the one place a tier maps its transport errors onto it.
     ///
     /// `None` for an error raised before any request was sent: a construction error (the transport's `new`), a feedback that could not be encoded or a request body over [`MAX_REQUEST_BYTES`](super::MAX_REQUEST_BYTES).
+    /// [`ClockNotSet`](Self::ClockNotSet) is the exception: nothing was sent, and the machine sees an unreachable server, so the device polls again once the clock is set.
     /// A successful request is `RequestOutcome::Response`.
     ///
     /// ```
@@ -193,13 +230,16 @@ impl DdiTransportError {
                 failure,
             }),
             DdiTransportError::Timeout => Some(RequestOutcome::Timeout),
-            DdiTransportError::ServerUnreachable => Some(RequestOutcome::Unreachable),
+            DdiTransportError::ServerUnreachable | DdiTransportError::ClockNotSet => {
+                Some(RequestOutcome::Unreachable)
+            }
             DdiTransportError::Redirect { status } => Some(RequestOutcome::Redirect { status }),
             DdiTransportError::ForeignOrigin => Some(RequestOutcome::ForeignOrigin),
             DdiTransportError::InvalidBaseUrl(_)
             | DdiTransportError::InvalidControllerId
             | DdiTransportError::InsecureHttp
             | DdiTransportError::TlsUnavailable
+            | DdiTransportError::NoTrustAnchor
             | DdiTransportError::Feedback(_)
             | DdiTransportError::RequestTooLarge => None,
         }
@@ -212,28 +252,6 @@ impl From<EndpointError> for DdiTransportError {
             EndpointError::InvalidBaseUrl(case) => DdiTransportError::InvalidBaseUrl(case),
             EndpointError::InvalidControllerId => DdiTransportError::InvalidControllerId,
         }
-    }
-}
-
-/// Experimental: API may change before 1.0.
-///
-/// The scheme rule of a DDI transport: `https` is refused with [`DdiTransportError::TlsUnavailable`] until the TLS round lands, and `http` is accepted only when `plain_http_allowed` (the tier's `ota-ddi-insecure-http` lab feature), else [`DdiTransportError::InsecureHttp`].
-///
-/// ```
-/// use juggler::ota::ddi::{check_scheme, DdiTransportError, Scheme};
-///
-/// assert_eq!(check_scheme(Scheme::Https, true), Err(DdiTransportError::TlsUnavailable));
-/// assert_eq!(check_scheme(Scheme::Http, false), Err(DdiTransportError::InsecureHttp));
-/// assert_eq!(check_scheme(Scheme::Http, true), Ok(()));
-/// ```
-pub const fn check_scheme(
-    scheme: Scheme,
-    plain_http_allowed: bool,
-) -> Result<(), DdiTransportError> {
-    match scheme {
-        Scheme::Https => Err(DdiTransportError::TlsUnavailable),
-        Scheme::Http if plain_http_allowed => Ok(()),
-        Scheme::Http => Err(DdiTransportError::InsecureHttp),
     }
 }
 
@@ -269,6 +287,8 @@ mod tests {
             DdiTransportError::InvalidControllerId,
             DdiTransportError::InsecureHttp,
             DdiTransportError::TlsUnavailable,
+            DdiTransportError::NoTrustAnchor,
+            DdiTransportError::ClockNotSet,
             DdiTransportError::ForeignOrigin,
             DdiTransportError::Redirect { status: 302 },
             DdiTransportError::Feedback(FeedbackError::TooLarge),
@@ -294,7 +314,9 @@ mod tests {
                         failure: *failure,
                     }),
                     DdiTransportError::Timeout => Some(RequestOutcome::Timeout),
-                    DdiTransportError::ServerUnreachable => Some(RequestOutcome::Unreachable),
+                    DdiTransportError::ServerUnreachable | DdiTransportError::ClockNotSet => {
+                        Some(RequestOutcome::Unreachable)
+                    }
                     DdiTransportError::Redirect { status } => {
                         Some(RequestOutcome::Redirect { status: *status })
                     }
@@ -303,6 +325,7 @@ mod tests {
                     | DdiTransportError::InvalidControllerId
                     | DdiTransportError::InsecureHttp
                     | DdiTransportError::TlsUnavailable
+                    | DdiTransportError::NoTrustAnchor
                     | DdiTransportError::Feedback(_)
                     | DdiTransportError::RequestTooLarge => None,
                 };
@@ -314,7 +337,7 @@ mod tests {
     #[test]
     fn into_outcome_maps_every_variant() {
         let rows = table();
-        assert_eq!(rows.len(), 11);
+        assert_eq!(rows.len(), 13);
         for (error, expected) in rows {
             assert_eq!(error.clone().into_outcome(), expected, "{error:?}");
         }
@@ -351,23 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn scheme_gate() {
-        assert_eq!(
-            check_scheme(Scheme::Https, false),
-            Err(DdiTransportError::TlsUnavailable)
-        );
-        assert_eq!(
-            check_scheme(Scheme::Https, true),
-            Err(DdiTransportError::TlsUnavailable)
-        );
-        assert_eq!(
-            check_scheme(Scheme::Http, false),
-            Err(DdiTransportError::InsecureHttp)
-        );
-        assert_eq!(check_scheme(Scheme::Http, true), Ok(()));
-    }
-
-    #[test]
     fn config_debug_redacts_the_token_and_url_secrets() {
         let token = DdiToken::parse("0123456789abcdef0123456789abcdef").unwrap();
         let config = DdiTransportConfig::new("http://u:pw@h:8080/DEFAULT?k=v", "dev-1", token)
@@ -379,6 +385,22 @@ mod tests {
         assert!(!text.contains("k=v"), "{text}");
         assert_eq!(config.timeout, Duration::from_secs(5));
         assert_eq!(config.deadline, Duration::from_secs(9));
+        assert_eq!(config.trust_anchor, None);
+        assert!(text.contains("trust_anchor: None"), "{text}");
+    }
+
+    #[test]
+    fn config_takes_the_trust_anchor() {
+        let pem: &'static [u8] =
+            b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n\0";
+        let anchor = TrustAnchor::from_pem(pem).unwrap();
+        let token = DdiToken::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let config =
+            DdiTransportConfig::new("https://h/DEFAULT", "dev-1", token).with_trust_anchor(anchor);
+        assert_eq!(config.trust_anchor, Some(anchor));
+        let text = format!("{config:?}");
+        assert!(text.contains("TrustAnchor(60 bytes)"), "{text}");
+        assert!(!text.contains("MIIB"), "{text}");
     }
 
     #[test]

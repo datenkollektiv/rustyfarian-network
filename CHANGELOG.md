@@ -9,20 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `rustyfarian-esp-hal-network` DDI (hawkBit) OTA client behind `ota-ddi` with the ESP-IDF tier's names as `async fn`, plain HTTP only under the `ota-ddi-insecure-http` lab opt-in until TLS lands ([ddi-client-v1](docs/features/ddi-client-v1.md)).
+- `rustyfarian-esp-hal-network` DDI (hawkBit) OTA client behind `ota-ddi` with the ESP-IDF tier's names as `async fn`, plain HTTP only under the `ota-ddi-insecure-http` lab opt-in ([ddi-client-v1](docs/features/ddi-client-v1.md)).
 - `juggler` `ota-flash-kv`: a power-loss-safe `FlashKv` record store over any `NorFlash`, which the bare-metal tier keeps in the `nvs` data partition.
 - `juggler` `DdiWorker`, `DownloadFlow` and `HealthFlow` machines, checked row by row against the reference DDI scenarios, plus `just ddi-bundle` support for `hal_c3_*` and `hal_c6_*` images.
+- `rustyfarian-esp-idf-network` DDI client over HTTPS with one compiled-in `TrustAnchor` (`DdiTransportConfig::with_trust_anchor`), host name verification, TLS 1.2 or later and a wall-clock gate, plus the HTTPS-only `idf_c3_ddi_tls` and `idf_c6_ddi_tls` examples; not yet run on hardware ([ADR 027](docs/adr/027-ddi-transport-scope.md)).
+- `rustyfarian-esp-hal-network` bench images `hal_c3_tls_acceptance`, `hal_c6_tls_acceptance` and `hal_esp32s3_tls_acceptance` for the TLS hardware acceptance, and the `hal_*_ddi` examples compile in `DDI_CA_CERT` like the ESP-IDF ones ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- `juggler` shared TLS policy (`select_security`, `TrustAnchor`, `tls_clock_gate`) with the new `ClockNotSet` errors (`clock_not_set`), and `rustyfarian-esp-hal-network` `ota::ddi::set_wall_clock`; the esp-hal `https://` path that uses it is in [ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md) (`mbedtls-rs`).
+- `rustyfarian-esp-idf-network` `mqtt-tls`: `MqttBuilder::with_trust_anchor` opens `mqtts://` verified against one compiled-in CA, with no `mqtt://` fallback and a wall-clock gate before every connect; `idf_c3_ddi_tls` and `idf_c6_ddi_tls` take the nudge over it on `MQTTS_PORT` (default 8883), not yet run on hardware ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- `rustyfarian-esp-hal-network` `mqtt-tls` opens `mqtts://` with the same `MqttBuilder::with_trust_anchor`, one verified Mbed TLS session per connection under `minimq`, behind the shared `tls` feature and `tls::set_wall_clock`; not yet run on hardware ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- `juggler` `MqttConfig::with_tls_heap_reserve` sets the free heap an `mqtts://` attempt needs before it starts (a check, not a reservation), with `DEFAULT_MQTT_TLS_HEAP_RESERVE` at 36 KiB on `rustyfarian-esp-hal-network` and 0 on `rustyfarian-esp-idf-network`.
 
 ### Changed
 
 - The DDI transport types (`DdiTransportConfig`, `DdiTransportError`, `DdiStackMarks`) live in `juggler::ota::ddi` and stay re-exported at their `rustyfarian-esp-idf-network` paths.
 - `rustyfarian-esp-hal-network` `ota-ddi` turns on `embassy-net` DNS and raises `STA_SOCKET_COUNT`, so firmware that sizes `StackResources` by hand must use the constant.
+- **Breaking:** both tiers require `pennant 0.9`, `rustyfarian-esp-idf-ws2812 0.9` and `rustyfarian-esp-hal-ws2812 0.9` (the `rustyfarian-ws2812 v0.9.0` wave), so a driver implementing `pennant 0.7` `StatusLed` no longer satisfies the trait.
+- Firmware that follows the wave with its own WS2812 driver gets the ESP-IDF `Ws2812Rmt` returning its own `Error` instead of `anyhow::Error`, and the esp-hal driver's Embassy dependencies behind `embassy` instead of `async`.
+- **Breaking:** `juggler::ota::ddi::check_scheme` is replaced by `select_security`, and `DdiTransportConfig` gains the public field `trust_anchor`.
+- **Breaking:** an ESP-IDF image that uses an `https://` DDI base URL must be built with `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`, or the transport refuses it with `TlsUnavailable`.
+- `rustyfarian-esp-hal-network` `ota-ddi` links Mbed TLS next to `esp-radio` without a libc shim and gives it a generator that never holds a `Trng`, with a gate that keeps output off the socket once the entropy source is lost; the `hal_*_tls_link` probe examples link on the C3, C6 and S3 (`just link-tls-hal`) and the `tls-link` bench check passed on all three ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- `rustyfarian-esp-hal-network` `ota-ddi` installs the Mbed TLS wall clock and timer hooks when it creates the one `Tls`, and the wall clock yields nothing until the app called `set_wall_clock`, so certificate checks fail closed ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- `rustyfarian-esp-hal-network` `ota-ddi` now depends on `mbedtls-rs` `=0.4.0` and builds Mbed TLS from source, so building it needs a clang with the target's back end (`CLANG_PATH`, `just setup clang`), CMake 3.19 or newer and `make` ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- `rustyfarian-esp-hal-network` `ota-ddi` has the TLS session code for `https://` requests and downloads (the compiled-in `TrustAnchor`, host name verification, TLS 1.2 or later) and logs the Mbed TLS verify result of a failed handshake, and it passed the hardware acceptance on C3, C6 and S3 on 2026-11-29 ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- `juggler::ota::ddi` gains `ServerName`, `VerifyResult`, `TlsFailure`, `certificate_time` and `DdiEndpoint::host`, the host-tested parts of a tier's TLS session ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- The workspace builds Mbed TLS with 2 KiB outgoing records (`ssl-out-content-len-2048`), and the `hal_c3_ddi` example heap grows from 72 KiB to 104 KiB, an estimate for one TLS session.
+- `rustyfarian-esp-hal-network` `ota-ddi` serves `https://` over Mbed TLS with one compiled-in trust anchor (`DdiTransportConfig::with_trust_anchor`) and a wall clock that the app sets with `ota::ddi::set_wall_clock` ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md), [ddi-client-v1](docs/features/ddi-client-v1.md)).
+- `rustyfarian-esp-hal-network` `mqtt-tls` needs the same esp-clang as `ota-ddi` (`CLANG_PATH`, CMake 3.19 or newer) and is not supported on the classic ESP32 ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- **Breaking:** `rustyfarian-esp-hal-network` `MqttError` gains the `InvalidServerName(ServerNameError)` variant, which `MqttBuilder::build` returns for a broker host that is not a TLS server name, so an exhaustive `match` on it needs a new arm, also in plain-MQTT firmware.
+- `TrustAnchor`, `ServerName` and the wall-clock floor move to the always-compiled `juggler::tls` and stay re-exported from `juggler::ota::ddi`.
 
 ### Removed
 
 - **Breaking:** the MQTT OTA wire and runtime deprecated in 0.8.0 are removed, with the `ota-wire` and `ota-ddi-bench-mqtt-wire` features, `juggler::ota::runtime`, the ESP-IDF `ota::runtime` and the `idf_c3_ota_runtime` example ([ADR 018](docs/adr/018-ota-consumer-runtime-in-library.md)).
 - **Breaking:** both tiers drop the URL pull API, `OtaSession::fetch_and_apply*` on ESP-IDF and `EspHalOtaManager::fetch_and_apply*` with `with_expected_chip`, `hal_c3_ota` and `hal_esp32s3_ota` on esp-hal, where `with_deadline` now needs `ota-ddi`.
 - Migrate to the DDI client (`ota-ddi`), the only download path on both tiers ([ddi-client-v1](docs/features/ddi-client-v1.md)).
+
+### Fixed
+
+- `rustyfarian-esp-hal-network` `ota-ddi` runs one TLS session at a time, so a poll during a download is refused and retried instead of exhausting the heap on the C3 and S3 (rerun on C3, C6 and S3, [ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- A download that waits for its socket buffers or that TLS session waits only as long as its deadline allows and counts the wait as elapsed download time, so an attempt the wait outlasted ends with `DownloadTimeout`, or `Cancelled` after an accepted cancel, before it connects.
 
 ## [0.8.0] - 2026-11-24
 

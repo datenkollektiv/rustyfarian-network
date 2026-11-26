@@ -4,7 +4,15 @@ The fleet backend chose a profile of the Eclipse hawkBit DDI API v1 as its devic
 The device polls over HTTP with a per-device `Authorization: TargetToken <token>` header, and an optional MQTT nudge wakes it early.
 The profile is fleet DDI profile 0.4.0, frozen on 2026-11-21.
 A change to its hashed region (§1 to §6, the §7 pass criteria and the declared divergences) is a MINOR bump, and the fleet relays every bump here.
-Status: the ESP-IDF and esp-hal clients are done over plain HTTP behind a lab opt-in, the TLS round is open, and this transient doc is archived when the feature closes.
+Status: the ESP-IDF client serves HTTPS with one compiled-in trust anchor (device code compiled and linted on 2026-11-27, not run on hardware), the esp-hal client serves HTTPS too since its TLS session passed the acceptance on 2026-11-29 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md)), and this transient doc is archived when the feature closes.
+On 2026-11-28 the maintainer decided that esp-hal HTTPS and the `mqtts://` nudge with the compiled-in CA both ship in 0.9.0 on both tiers, so 0.9.0 ships DDI over HTTPS on both tiers.
+Both items are in scope for 0.9.0 and still open: esp-hal `https://` is accepted on C3, C6 and S3 (2026-11-29) but its release images and SNTP are not done, and `mqtts://` is implemented on ESP-IDF (not run on hardware) and on esp-hal (S3b, 2026-11-30, not run on hardware).
+
+2026-11-29, decided by the maintainer:
+
+- D8: the `mqtts://` CA is set with `MqttBuilder::with_trust_anchor` on both tiers, behind a new `mqtt-tls` feature ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md)).
+- D9: the esp-hal TLS RNG stays detect-and-gate, so a dropped Wi-Fi controller ends TLS until the reset ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md)).
+- R1: the 0.9.0 bench uses its own bench CA from `just ddi-lab-ca`, never committed; the fleet brief is held as a fallback.
 
 ## Problem
 
@@ -108,11 +116,28 @@ Consumer code that targets both tiers must allow for them.
 - The partition table needs two OTA slots: a factory image with one OTA slot is refused at `start` with `PartitionNotFound`, before any update.
 - No IPv6 server address: a bracketed host is `ServerUnreachable`.
 - DNS is A-record only on the DDI path, through `Stack::dns_query`; IPv4 literals are used as is.
-- No wall clock: feedback carries no timestamp, and a `Retry-After` date is ignored (a delay in seconds still applies).
-- No TLS, as on ESP-IDF: `https://` is refused with `TlsUnavailable`, and `http://` works only under `ota-ddi-insecure-http`.
+- No wall clock of its own: the app sets it with `ota::ddi::set_wall_clock(unix_secs)` once its time source answered, and the TLS clock gate and the Mbed TLS wall clock hook (certificate dates, `None` until set) read it.
+- Feedback still carries no timestamp, and a `Retry-After` date is still ignored (a delay in seconds still applies).
+- TLS is Mbed TLS (`mbedtls-rs`, ADR 028): `https://` needs a trust anchor (`DdiTransportConfig::with_trust_anchor`, else `NoTrustAnchor`) and a wall clock set by the app before the connect (else `ClockNotSet`).
+- `http://` works only under `ota-ddi-insecure-http`, and the `hal_c3_ddi` and `hal_c6_ddi` lab images use it until this tier has a time source (SNTP, E3a).
+- The release images `hal_*_ddi_tls` (E3) are still open.
+- 2026-11-28: the esp-hal TLS session is in scope for 0.9.0, and `https://` stays refused until it lands.
+- 2026-11-29: the TLS session passed the hardware acceptance on C3, C6 and S3, and `plan::TLS_AVAILABLE` is `true`, so `https://` is no longer refused.
+- 2026-11-29 (S4): over `https://` the esp-hal transport runs one TLS session at a time, so a poll that starts while a download holds it fails at once with `ServerUnreachable` and sends nothing.
+- 2026-11-29 (S4): a download that waits for its socket buffers or a request's TLS session waits only within its deadline and counts the wait as elapsed time of that call, so one the wait outlasted ends with `DownloadTimeout`, or `Cancelled` after an accepted cancel, before it connects.
+- 2026-11-29 (S4): after a failed attempt that turned a request away, the runner rings the nudge bell, so the refused poll is retried in the retry wait, no sooner than 10 s after the last poll started.
+- 2026-11-29 (S4): on esp-hal over `https://`, a cancel sent during a download that then succeeds is seen only after the reboot, and the new image rejects it as too late (`rejected`); the ESP-IDF tier acknowledges it during the download.
+- 2026-11-29 (S4): a cancel sent during a failed attempt is still acknowledged, by the early poll in the retry wait.
+- The ESP-IDF tier is unchanged and still opens a second TLS session for a poll during a download.
+- Everything before the TLS session is in place: `DdiTransportConfig::with_trust_anchor` is accepted, and every request and download passes the clock gate before its connect.
 - `DdiHandle::stack_high_water` always returns `None` for both marks, since the worker and the download share one task.
 - `ota-ddi` turns on `embassy-net` DNS and raises `wifi::STA_SOCKET_COUNT`, so firmware that sizes `StackResources` by hand must use the constant.
 - `with_deadline` needs `ota-ddi` on `EspHalOtaManager`; on `OtaSession` it is ungated, and it and `with_expected_chip` have no effect without `ota-ddi`.
+- 2026-11-30 (S3b): `mqtts://` without OTA sets the wall clock with `rustyfarian_esp_hal_network::tls::set_wall_clock(unix_secs)`, the same function as `ota::ddi::set_wall_clock`; ESP-IDF reads the system clock that SNTP sets, so this path is a named gap, not a parity name.
+- 2026-11-30 (S3b): `mqtt-tls` is not supported on the classic ESP32 (`xtensa-esp32-none-elf`) on esp-hal; Mbed TLS is never built or linted there.
+- 2026-11-30 (S3b): `MqttConfig::tls_heap_reserve` defaults to 36 KiB on esp-hal, where each `mqtts://` attempt checks the free heap before the TCP connect and right before the session allocates, and to 0 on ESP-IDF, which has no check by default; on both it reads the free heap and reserves nothing.
+- 2026-11-30 (S3b): an interrupted TLS write ends the esp-hal `mqtts://` session (logged `tls write interrupted`), and the runner reconnects at the normal pace; this library adds no such latch on ESP-IDF, where esp-mqtt owns the TLS session.
+- 2026-11-30 (S3b): an image that runs `mqtts://` and DDI `https://` together needs a heap for two TLS sessions, planned at about 136 KiB on the C3 and S3; the 104 KiB heap of `hal_c3_ddi` is predicted to fail DDI requests while MQTT is up, and the heap policy is open until S4 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md) Blockers).
 
 ### Undelivered `rolled_back` report
 
@@ -140,6 +165,14 @@ Consumer code that targets both tiers must allow for them.
 - No provisioning or runtime input can change it.
 - Hostname verification and TLS 1.2 or later are required.
 - There is never a fallback to plain HTTP.
+- `TrustAnchor::from_pem` takes `'static` PEM text with a trailing NUL (`concat!(include_str!("ca.pem"), "\0")`) and refuses anything but exactly one `CERTIFICATE` block, so a bundle, a chain or a private key cannot become the anchor.
+- The ESP-IDF examples compile in the PEM file that `DDI_CA_CERT` names at build time, as an absolute path or a path relative to the workspace root (where `.env` lives).
+- `DdiTransportConfig::with_trust_anchor` carries it; an `https://` base URL without one is `NoTrustAnchor`.
+- `select_security` decides once, when the transport is built, and no input turns an `https://` base URL into plain HTTP, the lab feature included.
+- ESP-IDF hands the anchor to `esp_http_client` as its only CA; the global CA store and the certificate bundle stay detached, and the host name check is never skipped.
+- The mbedTLS of ESP-IDF v6.1 has no protocol below TLS 1.2; TLS 1.3 needs `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3`.
+- ESP-IDF checks certificate dates only with `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`, which is off by default; an image built without it refuses `https://` with `TlsUnavailable`.
+- A failed handshake (wrong CA, wrong host name, expired certificate) is `ServerUnreachable` before the request head, so the token is not sent.
 
 **Wall-clock gate (S2).**
 
@@ -150,7 +183,10 @@ Consumer code that targets both tiers must allow for them.
 - Inside an action it is a connection failure that becomes 1001 once the download deadline passes.
 - One WARN names the case, at most once per boot until the check passes (profile 0.4.0 §1, §4).
 - The app starts SNTP.
-- Until S2 lands, `https://` is refused with `TlsUnavailable`, and `WALL_CLOCK_FLOOR_SECS` gates timestamps only.
+- The rule is `tls_clock_gate` in `juggler`, asked through `TransportSecurity::connect_gate` before every connect on both tiers; plain HTTP always passes.
+- The errors are `DdiTransportError::ClockNotSet` for a request, which the poll loop takes as an unreachable server, and `OtaError::ClockNotSet` (`clock_not_set`) for a download, which is transient and maps to 1001.
+- ESP-IDF reads the system clock; esp-hal reads the clock the app sets with `set_wall_clock`, and an unset clock is refused.
+- The WARN is logged once per boot and is not re-armed after the check passed.
 
 **URL grammar (profile 0.4.0 §2, plus two stricter rules).**
 
@@ -177,6 +213,7 @@ Consumer code that targets both tiers must allow for them.
 
 - `CONFIG_LOG_MAXIMUM_LEVEL` stays at INFO or below.
 - `CONFIG_MBEDTLS_DEBUG` stays off.
+- `CONFIG_MBEDTLS_HAVE_TIME_DATE` is on, and `CONFIG_ESP_TLS_INSECURE` stays off; `sdkconfig.ota.defaults` states all of these for the OTA examples.
 - `CONFIG_ESP_COREDUMP_ENABLE_TO_UART` stays off, so no core dump goes to UART.
 - `CONFIG_ESP_SYSTEM_PANIC_GDBSTUB` stays off, so there is no panic GDB stub.
 - A release image is any build not made solely for the bench, lab-fleet builds included.
@@ -345,9 +382,25 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 
 ## Open Questions
 
-- [ ] esp-hal TLS stack choice and when it starts.
+- [x] esp-hal TLS stack choice: `mbedtls-rs` 0.4.0 pinned, was 0.3.0 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md)); `embedded-tls` 0.19.0 lacks `basicConstraints` checks and `rustls` cannot build for the C3.
+- [ ] When the esp-hal TLS session starts: the blockers in ADR 028 (libc symbols, heap, RNG adapter, generic socket I/O) need the ESP toolchain, the session code and hardware; the C build of Mbed TLS is closed (2026-11-28).
+  - 2026-11-28: in scope for 0.9.0; not implemented yet.
+  - 2026-11-29: the libc symbols and the RNG blockers are closed: Mbed TLS links on C3, C6 and S3 without a libc shim, and the link probe (bench check `tls-link`) passed on all three chips (ADR 028 "Link check"); the heap, the generic socket I/O, the wall-clock hook and the session remain.
+- [ ] Does the profile accept `clock_not_set` as `details[0]` of a 1001 after a download that only ever failed the clock gate, or must it read `server_unreachable`? Not yet relayed to the fleet.
+- [ ] `mqtts://` with the compiled-in CA for the nudge: ESP-IDF done, esp-hal open.
+  - 2026-11-28: in scope for 0.9.0 on both tiers, through esp-mqtt on ESP-IDF and as a TLS session under `minimq`'s socket on esp-hal, after the esp-hal HTTPS session exists.
+  - 2026-11-29 (D8): the CA is set with `MqttBuilder::with_trust_anchor` on both tiers, `mqtts://` only with an anchor set, behind the `mqtt-tls` feature.
+  - 2026-11-29 (S3): ESP-IDF implemented, not run on hardware, with `MqttBuilder::with_trust_anchor` behind `mqtt-tls = ["mqtt"]` connecting `mqtts://` only.
+  - 2026-11-29 (S3): `idf_c3_ddi_tls` and `idf_c6_ddi_tls` open the nudge with the compiled-in CA on `MQTTS_PORT` (default 8883); the hardware run needs the bench broker's mqtts listener (L5) and the router rule for TCP 8883 (G11).
+  - 2026-11-29 (S3): the esp-hal `with_trust_anchor` is a stub that refuses with `MqttError::TlsUnavailable` until S3b, a tier-parity gap under ADR 022.
+  - 2026-11-30 (S3b): the esp-hal `with_trust_anchor` is implemented: `mqtt-tls = ["mqtt", "tls"]` opens `mqtts://` only, with one Mbed TLS session per connection, and the stub is gone.
+    Not run on hardware; no image sets `Nudge::Tls` yet (the release images follow in E3), so the first mqtts run needs an image that does, the broker's mqtts listener (L5), the router rule for TCP 8883 (G11) and a wall clock.
+    The unsupported-combination and gap rows are under [esp-hal tier gaps](#esp-hal-tier-gaps-adr-022).
+- [ ] Should the ESP-IDF transport report a failed TLS handshake apart from an unreachable server? `esp_http_client` returns `ESP_ERR_HTTP_CONNECT` for both.
 - [ ] Heap headroom with one HTTPS and one MQTTS session on C3 and C6 (hardware measurement); over plain HTTP the esp-hal C3 kept about 17 KB of its 72 KiB heap free during downloads.
-- [ ] Worker and reporter stack defaults under TLS (after measurement).
+  - 2026-11-28: still unmeasured; up to three TLS sessions (request, download, MQTT) would share the about 17 KB free of the 72 KiB heap in `hal_c3_ddi` that plain HTTP left, and whether they are serialised is decided with the measurement (slice S4).
+  - 2026-11-29 (S4): decided, the esp-hal transport serialises its DDI TLS sessions to one at a time; the rerun on C3, C6 and S3 passed the same day, each with three polls deferred during a slowed download, MQTT connected and about 24 KB heap free on the C3 and S3.
+- [ ] Worker and reporter stack defaults under TLS (after measurement); `DdiStacks` stays at 16 KiB each, unmeasured with the real handshake of this round.
 - [x] esp-hal chip check: slot activation does not check the image header chip, so the DDI download forces `ImageChip::from_target(TARGET_CHIP)` before any flash write.
 - [x] Name and wire code of the clock-not-set error: no wire code (profile §1, §4); the name is the library's choice when S2 lands, after T14 makes `OtaError` `#[non_exhaustive]`.
 - [x] The fleet operator confirmed the downgrade marker rule (`downgrade=allowed`) in profile draft 0.3.0.
@@ -391,8 +444,11 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - `crates/juggler/src/provisioning/kv_store.rs:11-14`: the plaintext NVS store.
 - `crates/juggler/src/ota/ddi/feedback.rs`: `VerdictSender`, the DDI path's own feedback pacing.
 - `crates/juggler/src/ota/health.rs`: the pure health policy and record upkeep used by the DDI runtime.
-- `crates/juggler/src/ota/ddi/settings.rs`: `DdiSettings`, `DdiStacks`, the wall-clock floor and the nudge topic.
+- `crates/juggler/src/ota/ddi/settings.rs`: `DdiSettings`, `DdiStacks` and the nudge topic (the wall-clock floor moved to `crates/juggler/src/tls.rs`).
 - `crates/juggler/src/ota/ddi/endpoint.rs`: `DdiEndpoint`, `CheckedUrl`, `UrlRefusal` and `check_base_url`.
+- `crates/juggler/src/ota/ddi/tls.rs`: `select_security`, `TransportSecurity` and `tls_clock_gate`; `crates/juggler/src/tls.rs`: `WallClockAnchor`, `TrustAnchor`, `ServerName` and `VerifyResult`.
+- `crates/juggler/src/tls.rs`: `TrustAnchor`, `TrustAnchorError`, `ServerName`, `ServerNameError`, `MAX_TRUST_ANCHOR_BYTES`, `MAX_SERVER_NAME_BYTES`, `WALL_CLOCK_FLOOR_SECS` and `clock_is_set`, re-exported from `juggler::ota::ddi`.
+- `crates/rustyfarian-esp-hal-network/src/ota/ddi/plan.rs`: `TLS_AVAILABLE`, `accept_with` and `connect_gate`; `clock.rs` next to it holds `set_wall_clock`.
 - `crates/juggler/src/ota/ddi/wire/code.rs`: `ProfileCode::for_reason`, the reason-to-code table.
 - `crates/juggler/src/ota/persist/tests/flash_kv.rs`: the lost-record host tests.
 - `crates/rustyfarian-esp-idf-network/src/ota/ddi/`: the DDI runtime (`worker`, `download`, `handle`, `nudge`).
@@ -422,7 +478,20 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - [x] Review-fix bench 2026-11-24: `c3/ddi-hal` and `c6/ddi-hal` each 20/20 in two rounds
 - [x] Lab DDI server runs: `idf_c3_ddi` and `idf_c6_ddi` each 20/20 on 2026-11-23
 - [x] esp-hal DDI poll stall seen once on C3 (2026-11-24): treated as a one-off by maintainer decision, no bug filed, worker sleep unbounded
-- [ ] TLS round (S1 to S4): HTTPS with the compiled-in CA, clock gate, `mqtts://` nudge, stack and heap measured on C3 and C6
+- [x] TLS round, shared policy in `juggler` (`TrustAnchor`, `select_security`, `tls_clock_gate`, `WallClockAnchor`), host tests green
+- [x] TLS round, ESP-IDF tier written: HTTPS with the compiled-in CA (S1), clock gate (S2), sdkconfig defaults, `idf_c3_ddi_tls` and `idf_c6_ddi_tls`
+- [x] TLS round, ESP-IDF tier compiled and linted on 2026-11-27 (`just check-ota-ddi-idf`, `just clippy-ota-ddi-idf`, `just clippy-ota-ddi-mqtt-idf` and `just build-example idf_c3_ddi_tls` pass, and the generated sdkconfig has `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`); full `just verify-idf` and the `idf_c6_ddi_tls` build did not run
+- [x] ADR 028 written: esp-hal TLS stack is `mbedtls-rs`
+- [ ] TLS round, esp-hal TLS session (blocked, ADR 028); the trust anchor surface, `set_wall_clock` and the clock gate are wired and compile (`just check-ota-ddi-hal` and `just clippy-ota-ddi-hal` pass on 2026-11-27)
+  - 2026-11-28: in scope for 0.9.0; not implemented yet.
+  - 2026-11-29 (D9): the esp-hal RNG stays detect-and-gate, so a Wi-Fi controller dropped during a TLS session ends TLS until the reset.
+- [x] TLS round, S5 C toolchain for `mbedtls-rs-sys`: esp-clang, CMake and `make` on the build path; `mbedtls-rs` 0.4.0 builds for C3, C6 and S3 on macOS arm64 (`just check-ota-ddi-hal`, `just clippy-ota-ddi-hal` and `just build-example hal_c3_ddi` pass, 2026-11-28); classic ESP32 not built, CI run on GitHub not yet seen
+- [ ] TLS round, `mqtts://` nudge with the compiled-in CA
+  - 2026-11-28: in scope for 0.9.0 on both tiers; not started.
+- [ ] TLS round, S4: worker and download stack and heap headroom measured under TLS on C3 and C6 (hardware, not done)
+- [ ] TLS round, HTTPS acceptance list on hardware: wrong CA, wrong host name, expired certificate, failed clock check and foreign-origin link each fail closed with no `http://` connection (not run)
+  - 2026-11-29 (R1): the bench uses its own bench CA from `just ddi-lab-ca` with address SANs, kept under `tmp/`, never committed; the fleet brief is a fallback only.
+  - 2026-11-29: the esp-hal acceptance images `hal_c3_tls_acceptance`, `hal_c6_tls_acceptance` and `hal_esp32s3_tls_acceptance` (ADR 028, S1d) cover the list except the foreign-origin link; all three passed on the remote bench 2026-11-29 (23 checks each, ADR 028).
 - [x] MQTT OTA wire and runtime deprecated in 0.8.0 and removed 2026-11-24, unreleased
 - [x] Host tests and the conformance scenario list (T12) in `crates/juggler/src/ota/ddi/scenarios.rs`, run by `just test-ota`
 - [ ] Bench reject pattern for the DDI token in the serial capture of `c3/ddi-idf`, `c3/ddi-hal` and `c6/ddi-idf`; no bench step checks it yet
@@ -457,5 +526,13 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - 2026-11-25 — Third external review, five findings fixed: no sector skipped on a write retry, lost-record finding stored until the 1005 verdict, proxy health path, two OTA slots required, README pin. Result: host tests and checks green, no hardware run.
 - 2026-11-25 — Fourth external review: a delivered 1005 verdict now also clears the stored finding; three items left as they are (recovery power-cut window, two proxy ports, README git ref). Result: host tests and checks green, no hardware run.
 - 2026-11-25 — Final review round: the worker drops its owed 1005 when a queued 1005 verdict is delivered. Result: host test added, checks green, no hardware run.
+- 2026-11-26 — TLS round: shared TLS policy in `juggler`, ESP-IDF HTTPS with the compiled-in CA and the clock gate, ADR 028 (`mbedtls-rs` for esp-hal). Result: host tests green; ESP-IDF and esp-hal device code not compiled, no hardware run, esp-hal `https://` still refused.
+- 2026-11-27 — TLS round build check: `just check-ota-ddi-idf`, `just clippy-ota-ddi-idf`, `just clippy-ota-ddi-mqtt-idf`, `just build-example idf_c3_ddi_tls`, `just check-ota-ddi-hal` and `just clippy-ota-ddi-hal` run. Result: device code compiles on both tiers; `idf_c6_ddi_tls` build and full `just verify-idf` not run, no hardware run, esp-hal `https://` still refused.
+- 2026-11-28 — Maintainer decisions: esp-hal HTTPS and the `mqtts://` nudge with the compiled-in CA ship in 0.9.0 on both tiers. Result: decisions recorded in this doc and in ADR 027 and ADR 028; nothing implemented, esp-hal still refuses `https://` with `TlsUnavailable`, `mqtts://` not started, no hardware run.
+- 2026-11-28 — S5 C toolchain for `mbedtls-rs-sys`: `mbedtls-rs` 0.4.0 pinned (was 0.3.0), esp-clang installer (`just setup clang`), `CLANG_PATH` in the ota-ddi recipes, CI `clippy-hal` step, ADR 028 compile check. Result: `just check-ota-ddi-hal`, `just clippy-ota-ddi-hal` and `just build-example hal_c3_ddi` pass on macOS arm64, Mbed TLS built for C3, C6 and S3; no TLS session written, no Mbed TLS object linked yet, no hardware run, classic ESP32 not built, CI run on GitHub not yet seen, esp-hal `https://` still refused.
+- 2026-11-29 — Mbed TLS links on the three esp-hal chips without a libc shim, RNG and socket gate for Mbed TLS in place, link probe passed on C3, C6 and S3 on the remote bench. Result: no TLS session yet, esp-hal `https://` still refused (commit 3e874ab).
+- 2026-11-29 — Maintainer decisions D8 (`mqtts://` CA via `MqttBuilder::with_trust_anchor` and the `mqtt-tls` feature), D9 (esp-hal RNG stays detect-and-gate) and R1 (bench TLS identity is its own bench CA, fleet brief held as fallback). Result: decisions recorded in ADR 028, this doc and the fleet brief; nothing implemented, esp-hal `https://` still refused, `mqtts://` not started, no hardware run.
+- 2026-11-29 — S3 `mqtts://` nudge on ESP-IDF: the shared `TrustAnchor` and `ServerName` move to `juggler::tls`, `MqttBuilder::with_trust_anchor` and the `mqtt-tls` feature added on both tiers, esp-hal setter a stub. Result: implemented on ESP-IDF, esp-hal refuses with `MqttError::TlsUnavailable` until S3b; gates run: `just fmt`, `just verify`, `just verify-idf`, `just clippy-ota-ddi-mqtt-idf`, `just build-example idf_c3_ddi_tls` and `just build-example idf_c6_ddi_tls`; no hardware run, needs L5 and G11.
+- 2026-11-30 — S3b esp-hal `mqtts://`: `mqtt-tls = ["mqtt", "tls"]` with `MqttBuilder::with_trust_anchor`, the shared `tls` stack and `tls::set_wall_clock` at crate level, the runner generic over the transport, `MqttTlsStream` with the record-fits writer and write latch, `MqttConfig::tls_heap_reserve` on both tiers, `MqttError::InvalidServerName`, and `Nudge::{Plain, Tls}` in the hal examples. Result: implemented in the library, all 27 final gates passed after the room-wait fix; no hardware run; no image builds `Nudge::Tls` yet.
 
 </details>

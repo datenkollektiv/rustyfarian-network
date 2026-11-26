@@ -1,4 +1,38 @@
+use std::path::PathBuf;
+use std::{env, fs};
+
+/// Copies the one trust anchor of the DDI examples into `OUT_DIR/ddi_ca.pem`, so they can `include_str!` it.
+///
+/// `DDI_CA_CERT` names the PEM file of the CA certificate (an absolute path, or one relative to the workspace root, where `.env` lives).
+/// Unset, the file is written empty: the lab examples then run without an anchor, and the TLS examples refuse to start.
+fn stage_ddi_trust_anchor() {
+    println!("cargo:rerun-if-env-changed=DDI_CA_CERT");
+    let pem = match env::var_os("DDI_CA_CERT") {
+        Some(path) if !path.is_empty() => {
+            let path = workspace_root().join(path);
+            println!("cargo:rerun-if-changed={}", path.display());
+            fs::read(&path)
+                .unwrap_or_else(|e| panic!("DDI_CA_CERT: cannot read {}: {e}", path.display()))
+        }
+        _ => Vec::new(),
+    };
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    fs::write(out.join("ddi_ca.pem"), pem).expect("OUT_DIR is writable");
+}
+
+/// The workspace root: `CARGO_WORKSPACE_DIR` from `.cargo/config.toml` `[env]`, else two levels above this crate.
+fn workspace_root() -> PathBuf {
+    env::var_os("CARGO_WORKSPACE_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+                .join("../..")
+        })
+}
+
 fn main() {
+    stage_ddi_trust_anchor();
     // Rerun triggers for Wi-Fi credentials used by wifi examples.
     println!("cargo:rerun-if-env-changed=WIFI_SSID");
     println!("cargo:rerun-if-env-changed=WIFI_PASS");
@@ -29,6 +63,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DDI_TOKEN");
     println!("cargo:rerun-if-env-changed=DDI_DEMO_UNHEALTHY");
     println!("cargo:rerun-if-env-changed=MQTT_PASS");
+    // The broker port of the `mqtts://` nudge in the DDI TLS examples (`idf_c3_ddi_tls`, `idf_c6_ddi_tls`).
+    println!("cargo:rerun-if-env-changed=MQTTS_PORT");
     // Rerun trigger for sdkconfig (ESP-IDF config changes require a rebuild).
     // `sdkconfig.defaults` lives at the workspace root, not this crate's root;
     // `rerun-if-changed` paths are relative to the crate dir, so reach up two

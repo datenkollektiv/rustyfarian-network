@@ -276,6 +276,11 @@ impl DdiEndpoint {
         self.scheme
     }
 
+    /// The configured host, lower-cased: a DNS name, a dotted-decimal IPv4 address or a bracketed IPv6 literal; a TLS transport verifies the server certificate against it.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     /// The controller base resource, the target of the poll GET.
     pub fn poll_url(&self) -> &str {
         &self.controller_url
@@ -544,6 +549,18 @@ mod tests {
             h: Href,
         }
         serde_json::from_str::<H>(&json).unwrap().h
+    }
+
+    #[test]
+    fn host_is_the_configured_host_lower_cased() {
+        for (base, host) in [
+            ("https://DDI.Example:8443/DEFAULT", "ddi.example"),
+            ("http://192.168.1.10:8080/DEFAULT", "192.168.1.10"),
+            ("https://[::1]/x", "[::1]"),
+            ("https://[FD00::1]:8443/t", "[fd00::1]"),
+        ] {
+            assert_eq!(endpoint(base).host(), host, "{base}");
+        }
     }
 
     #[test]
