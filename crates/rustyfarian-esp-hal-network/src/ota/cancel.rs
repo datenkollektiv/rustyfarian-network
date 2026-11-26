@@ -42,7 +42,7 @@ impl OtaCancel {
         self.with(CancelGate::request)
     }
 
-    /// Whether a cancel was accepted and the download has not yet ended on it: polled between two attempts of a retried download.
+    /// Whether a cancel was accepted and the download has not yet ended on it: polled between two attempts of a retried download, and by the DDI transport before its TLS setup.
     #[cfg(any(feature = "ota-ddi", test))]
     #[cfg_attr(
         not(test),
@@ -139,6 +139,36 @@ impl OtaCancel {
         self.with(|gate| gate.check_preparing(machine, elapsed))
     }
 
+    /// Ends a download whose deadline ran out before it could start (a wait for its socket buffers or its TLS session) with one first step at `spent`.
+    ///
+    /// An accepted cancel still wins and gives `Cancelled`, and the switch closes as for a download that stopped at its first step; otherwise the step gives `DownloadTimeout`.
+    #[cfg_attr(
+        not(all(
+            feature = "embassy",
+            feature = "ota-ddi",
+            any(
+                feature = "esp32c3",
+                feature = "esp32c6",
+                feature = "esp32",
+                feature = "esp32s3"
+            )
+        )),
+        allow(
+            dead_code,
+            reason = "only the chip build's DDI transport waits before a download"
+        )
+    )]
+    pub(crate) fn end_before_start(
+        &self,
+        machine: &mut DownloadMachine,
+        spent: Duration,
+    ) -> OtaError {
+        match self.poll(machine, DownloadInput::Begin, spent) {
+            Err(e) | Ok(DownloadAction::Done(Err(e))) => e,
+            Ok(_) => OtaError::DownloadTimeout,
+        }
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut CancelGate) -> R) -> R {
         critical_section::with(|cs| {
             let cell = self.0.borrow(cs);
@@ -171,6 +201,37 @@ mod tests {
             action,
             Ok(DownloadAction::Done(Err(OtaError::Cancelled)))
         ));
+        assert_eq!(cancel.cancel(), CancelRequest::TooLate);
+    }
+
+    #[test]
+    fn a_cancel_accepted_during_a_wait_that_outlasts_the_deadline_still_cancels() {
+        let cancel = OtaCancel::new();
+        assert_eq!(cancel.cancel(), CancelRequest::Accepted);
+        let mut machine = DownloadMachine::new(
+            Deadline::after(Duration::from_secs(2)),
+            Duration::from_secs(1),
+            [0; 32],
+        );
+        assert_eq!(
+            cancel.end_before_start(&mut machine, Duration::from_secs(3)),
+            OtaError::Cancelled
+        );
+        assert_eq!(cancel.cancel(), CancelRequest::TooLate);
+    }
+
+    #[test]
+    fn a_wait_that_outlasts_the_deadline_ends_the_download_with_a_timeout() {
+        let cancel = OtaCancel::new();
+        let mut machine = DownloadMachine::new(
+            Deadline::after(Duration::from_secs(2)),
+            Duration::from_secs(1),
+            [0; 32],
+        );
+        assert_eq!(
+            cancel.end_before_start(&mut machine, Duration::from_secs(2)),
+            OtaError::DownloadTimeout
+        );
         assert_eq!(cancel.cancel(), CancelRequest::TooLate);
     }
 

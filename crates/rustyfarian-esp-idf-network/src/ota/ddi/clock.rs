@@ -1,6 +1,6 @@
 //! The wall-clock rule of the DDI runtime.
 //!
-//! ESP-IDF boots at 1970 until SNTP sets the clock, so a reading below [`WALL_CLOCK_FLOOR_SECS`](juggler::ota::ddi::WALL_CLOCK_FLOOR_SECS) is not a date: both values below are `None` until the clock passes the floor, and a `Retry-After` date or a feedback timestamp is then left out rather than mis-timed.
+//! ESP-IDF boots at 1970 until SNTP sets the clock, so a reading below [`WALL_CLOCK_FLOOR_SECS`](juggler::ota::ddi::WALL_CLOCK_FLOOR_SECS) is not a date: `secs` and `millis` below are `None` until the clock passes the floor, and a `Retry-After` date or a feedback timestamp is then left out rather than mis-timed.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

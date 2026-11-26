@@ -187,6 +187,13 @@ case "$prefix" in
             erase_args+=(--erase-parts otadata)
         fi
 
+        # An ota-ddi build compiles Mbed TLS with a clang that has the riscv32 and xtensa back ends. Checked before
+        # the bootloader build below, so a missing compiler fails at once.
+        if printf '%s' "$hal_features" | grep -q "ota-ddi"; then
+            CLANG_PATH="$("$SCRIPT_DIR/esp-clang.sh" path)"
+            export CLANG_PATH
+        fi
+
         # Ensure the stable IDF-built bootloader for this chip and variant is cached
         "$SCRIPT_DIR/ensure-bootloader.sh" ${bl_flag:+"$bl_flag"} "$chip" "$idf_dir"
 

@@ -106,7 +106,7 @@ cargo search rustyfarian-esp-hal-ws2812
 cargo search rustyfarian-esp-idf-ws2812
 ```
 
-Current: `pennant 0.7.0`, `rustyfarian-esp-idf-ws2812 0.7.0`, `rustyfarian-esp-hal-ws2812 0.7.0` (all from crates.io, coordinated 2026-09-25).
+Current: `pennant 0.9.0`, `rustyfarian-esp-idf-ws2812 0.9.0`, `rustyfarian-esp-hal-ws2812 0.9.0` (all from crates.io, coordinated 2026-11-07).
 A ws2812 minor or major bump belongs to the quarterly wave cycle.
 
 ### Security scanning

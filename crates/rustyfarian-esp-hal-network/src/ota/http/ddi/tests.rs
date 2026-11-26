@@ -143,6 +143,24 @@ fn default_port_is_left_out_of_host() {
 }
 
 #[test]
+fn the_default_port_of_host_follows_the_scheme() {
+    for (url, host) in [
+        ("https://h/x", "h"),
+        ("https://h:443/x", "h"),
+        ("https://h:8443/x", "h:8443"),
+        ("https://h:80/x", "h:80"),
+        ("http://h:443/x", "h:443"),
+        ("http://h/x", "h"),
+    ] {
+        let text = head_text(Method::Get, url, "a", 0);
+        assert!(
+            text.contains(&alloc::format!("\r\nHost: {host}\r\n")),
+            "{url}: {text}"
+        );
+    }
+}
+
+#[test]
 fn download_head_asks_for_firmware() {
     let parsed = parse_url("http://h/a").unwrap();
     let head = request_head(Method::Get, &parsed, "TargetToken a", ACCEPT_FIRMWARE, 0);

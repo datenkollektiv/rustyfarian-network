@@ -109,7 +109,7 @@ impl DdiShared {
 /// ```rust,no_run
 /// use std::sync::Arc;
 /// use rustyfarian_esp_idf_network::ota::ddi::{
-///     DdiRuntime, DdiSettings, DdiToken, DdiTransportConfig, open_records,
+///     DdiRuntime, DdiSettings, DdiToken, DdiTransportConfig, TrustAnchor, open_records,
 /// };
 /// use rustyfarian_esp_idf_network::ota::Version;
 ///
@@ -118,7 +118,10 @@ impl DdiShared {
 /// let records = open_records(nvs)?;
 /// let settings = DdiSettings::new(Version::new(1, 0, 0), "c3-supermini")?;
 /// let token = DdiToken::parse("0123456789abcdef0123456789abcdef").unwrap();
-/// let transport = DdiTransportConfig::new("http://192.168.1.10:8080/DEFAULT", "dev-1", token);
+/// // In firmware: `concat!(include_str!("ca.pem"), "\0").as_bytes()`.
+/// const CA_PEM: &[u8] = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n\0";
+/// let transport = DdiTransportConfig::new("https://ddi.example/DEFAULT", "dev-1", token)
+///     .with_trust_anchor(TrustAnchor::from_pem(CA_PEM)?);
 /// let runtime = DdiRuntime::new(settings, transport, Arc::new(restart_device))?;
 /// let _nudge = runtime.nudge();
 /// let handle = runtime.start(records)?;

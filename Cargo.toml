@@ -74,6 +74,14 @@ static_cell = { version = "2.1" }
 # default, which would otherwise demand a defmt global logger in every binary.
 minimq = { version = "=0.13.5", default-features = false }
 
+# TLS for the bare-metal DDI transport (ADR 028). Exact pin: the crate is young.
+# `default-features = false` drops `tls-debug` (MBEDTLS_DEBUG_C); this feature set differs
+# from the prebuilt libraries, so `mbedtls-rs-sys` compiles Mbed TLS with a clang that has
+# RISC-V and Xtensa back ends (`CLANG_PATH`, see `just setup clang`) and CMake 3.19 or newer.
+# `tls-sni`: since 0.4.0 a build without the default features sends no SNI without it.
+# `ssl-out-content-len-2048`: outgoing records are 2 KiB (requests are small); incoming stay 16 KiB.
+mbedtls-rs = { version = "=0.4.0", default-features = false, features = ["hook-wall-clock", "tls-sni", "ssl-out-content-len-2048"] }
+
 # Bare-metal debugging
 esp-backtrace = { version = "=0.20.0", default-features = false, features = ["panic-handler", "println"] }
 
@@ -81,9 +89,11 @@ esp-backtrace = { version = "=0.20.0", default-features = false, features = ["pa
 ssd1306 = "0.9"
 embedded-graphics = "0.8"
 
-# Cross-repo dependencies — rustyfarian-ws2812 v0.7.0 wave (2026-09-25), resolves from crates.io.
+# Cross-repo dependencies — rustyfarian-ws2812 v0.9.0 wave (2026-11-07), resolves from crates.io.
 # `hal` feature pulls in `SimpleLed` (the `embedded-hal` `OutputPin` adapter for
 # simple on/off GPIO LEDs), re-exported by both tier crates.
-pennant = { version = "0.7", features = ["hal"] }
-rustyfarian-esp-idf-ws2812 = { version = "0.7" }
-rustyfarian-esp-hal-ws2812 = { version = "0.7", default-features = false, features = ["pennant"] }
+# The three crates move together: two semver-incompatible `pennant` versions in one graph
+# make `StatusLed` two different traits. The esp-hal driver pins the same esp-hal wave as above.
+pennant = { version = "0.9", features = ["hal"] }
+rustyfarian-esp-idf-ws2812 = { version = "0.9" }
+rustyfarian-esp-hal-ws2812 = { version = "0.9", default-features = false, features = ["pennant"] }

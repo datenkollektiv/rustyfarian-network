@@ -9,8 +9,8 @@ use core::time::Duration;
 
 use juggler::ota::ddi::wire::{ActionId, ConfigData, Feedback, Href};
 use juggler::ota::ddi::{
-    check_scheme, CheckedUrl, ControllerId, DdiEndpoint, DdiToken, DdiTransportConfig,
-    DdiTransportError, EndpointError, Scheme, MAX_REQUEST_BYTES,
+    select_security, CheckedUrl, ControllerId, DdiEndpoint, DdiToken, DdiTransportConfig,
+    DdiTransportError, EndpointError, TransportSecurity, MAX_REQUEST_BYTES,
 };
 use juggler::ota::download::{DownloadMachine, ImageChip};
 use juggler::ota::{Deadline, UrlForLog};
@@ -22,20 +22,40 @@ use crate::ota::http::ddi::Method;
 /// A load and a store, not a swap: the ESP32-C3 has no atomic read-modify-write; two transports built at once may both warn, which is harmless.
 static INSECURE_HTTP_WARNED: AtomicBool = AtomicBool::new(false);
 
+/// Set once the clock-gate WARN has been logged; statics reset on every boot (a load and a store, as above).
+static CLOCK_NOT_SET_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this build serves `https://` with its TLS stack.
+///
+/// Yes: the TLS session over `mbedtls-rs` (`session.rs`, ADR 028) passed its hardware acceptance on the ESP32-C3, ESP32-C6 and ESP32-S3 (2026-11-29).
+/// An `https://` base URL still needs the trust anchor of the configuration, and every connect passes the clock gate.
+pub(crate) const TLS_AVAILABLE: bool = true;
+
 /// An accepted [`DdiTransportConfig`].
 pub(crate) struct Accepted {
     pub(crate) endpoint: DdiEndpoint,
     pub(crate) token: DdiToken,
+    /// How the transport talks to the server.
+    pub(crate) security: TransportSecurity,
     pub(crate) timeout: Duration,
     pub(crate) deadline: Duration,
 }
 
-/// Validates the controller id and the base URL, then applies the scheme rule ([`check_scheme`]).
+/// Validates the controller id and the base URL, then applies the security rule ([`select_security`]) of this build ([`TLS_AVAILABLE`]).
 ///
 /// A refused base URL is logged as a WARN by its case, never by its text; an accepted plain `http://` base logs a WARN on the first transport of the boot.
 pub(crate) fn accept(
     config: DdiTransportConfig,
     plain_http_allowed: bool,
+) -> Result<Accepted, DdiTransportError> {
+    accept_with(config, plain_http_allowed, TLS_AVAILABLE)
+}
+
+/// [`accept`] with the TLS stack of the build as an input, so the host tests cover the `https://` rules of a build with and without one.
+pub(crate) fn accept_with(
+    config: DdiTransportConfig,
+    plain_http_allowed: bool,
+    tls_available: bool,
 ) -> Result<Accepted, DdiTransportError> {
     let controller_id = ControllerId::parse(&config.controller_id)?;
     let endpoint = DdiEndpoint::new(&config.base_url, &controller_id).inspect_err(|e| {
@@ -43,8 +63,13 @@ pub(crate) fn accept(
             log::warn!("DDI base URL refused: {case}");
         }
     })?;
-    check_scheme(endpoint.scheme(), plain_http_allowed)?;
-    if endpoint.scheme() == Scheme::Http && !INSECURE_HTTP_WARNED.load(Ordering::Relaxed) {
+    let security = select_security(
+        endpoint.scheme(),
+        plain_http_allowed,
+        tls_available,
+        config.trust_anchor,
+    )?;
+    if security == TransportSecurity::PlainHttp && !INSECURE_HTTP_WARNED.load(Ordering::Relaxed) {
         INSECURE_HTTP_WARNED.store(true, Ordering::Relaxed);
         log::warn!(
             "DDI transport uses insecure HTTP: {} (ota-ddi-insecure-http lab build; logged once per boot)",
@@ -54,9 +79,37 @@ pub(crate) fn accept(
     Ok(Accepted {
         endpoint,
         token: config.token,
+        security,
         timeout: config.timeout,
         deadline: config.deadline,
     })
+}
+
+/// The wall-clock gate before a connect ([`TransportSecurity::connect_gate`]): a TLS connect is refused until the app set the clock (`set_wall_clock`), with one WARN per boot; plain HTTP always passes.
+///
+/// `wall_clock_secs` is the reading of the tier's clock cell, `None` until it was set.
+pub(crate) fn connect_gate(
+    security: TransportSecurity,
+    wall_clock_secs: Option<u64>,
+) -> Result<(), DdiTransportError> {
+    security.connect_gate(wall_clock_secs).inspect_err(|_| {
+        if !CLOCK_NOT_SET_WARNED.load(Ordering::Relaxed) {
+            CLOCK_NOT_SET_WARNED.store(true, Ordering::Relaxed);
+            log::warn!(
+                "DDI TLS connect refused: the wall clock is not set (set_wall_clock; logged once per boot)"
+            );
+        }
+    })
+}
+
+/// Whether `url` has the scheme the transport's security serves; every requested URL is rebuilt with a lower-case scheme, so a mismatch is a bug and nothing is sent.
+///
+/// It keeps a TLS transport from ever sending a request, the token included, over a plain socket, and the other way round.
+pub(crate) fn scheme_fits(security: TransportSecurity, url: &str) -> bool {
+    match security {
+        TransportSecurity::PlainHttp => url.starts_with("http://"),
+        TransportSecurity::Tls(_) => url.starts_with("https://"),
+    }
 }
 
 /// One planned request: the method, the URL to send it to and the JSON body of a `POST` or `PUT`.
@@ -166,7 +219,7 @@ mod tests {
 
     use super::*;
     use juggler::ota::ddi::wire::{Board, Chip, Execution, Finished, PollResponse};
-    use juggler::ota::ddi::UrlRefusal;
+    use juggler::ota::ddi::{TrustAnchor, UrlRefusal};
     use juggler::ota::download::{DownloadAction, DownloadInput, IMAGE_HEADER_LEN};
     use juggler::ota::{OtaError, Version};
 
@@ -212,12 +265,119 @@ mod tests {
         }
     }
 
+    /// A `'static` test anchor, standing in for `concat!(include_str!("ca.pem"), "\0")`.
+    fn anchor() -> TrustAnchor {
+        TrustAnchor::from_pem(b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n\0")
+            .unwrap()
+    }
+
+    const _: () = assert!(TLS_AVAILABLE);
+
+    #[test]
+    fn https_is_served_with_a_trust_anchor_on_this_tier() {
+        for plain in [false, true] {
+            assert!(matches!(
+                accept(config("https://ddi.example/DEFAULT"), plain),
+                Err(DdiTransportError::NoTrustAnchor)
+            ));
+            let accepted = accept(
+                config("https://ddi.example/DEFAULT").with_trust_anchor(anchor()),
+                plain,
+            )
+            .ok()
+            .unwrap();
+            assert_eq!(accepted.security, TransportSecurity::Tls(anchor()));
+        }
+    }
+
+    #[test]
+    fn https_rules_once_a_tls_stack_exists() {
+        for plain in [false, true] {
+            assert!(matches!(
+                accept_with(config("https://ddi.example/DEFAULT"), plain, true),
+                Err(DdiTransportError::NoTrustAnchor)
+            ));
+            let accepted = accept_with(
+                config("https://ddi.example/DEFAULT").with_trust_anchor(anchor()),
+                plain,
+                true,
+            )
+            .ok()
+            .unwrap();
+            assert_eq!(accepted.security, TransportSecurity::Tls(anchor()));
+        }
+        // The anchor does not make plain HTTP acceptable, and a lab build ignores it.
+        assert!(matches!(
+            accept_with(
+                config("http://ddi.example/DEFAULT").with_trust_anchor(anchor()),
+                false,
+                true
+            ),
+            Err(DdiTransportError::InsecureHttp)
+        ));
+        let lab = accept_with(
+            config("http://ddi.example/DEFAULT").with_trust_anchor(anchor()),
+            true,
+            true,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(lab.security, TransportSecurity::PlainHttp);
+    }
+
+    #[test]
+    fn the_clock_gate_refuses_tls_until_the_clock_is_set() {
+        use juggler::ota::ddi::WALL_CLOCK_FLOOR_SECS;
+        let tls = TransportSecurity::Tls(anchor());
+        assert_eq!(connect_gate(tls, None), Err(DdiTransportError::ClockNotSet));
+        assert_eq!(
+            connect_gate(tls, Some(WALL_CLOCK_FLOOR_SECS - 1)),
+            Err(DdiTransportError::ClockNotSet)
+        );
+        assert_eq!(connect_gate(tls, Some(WALL_CLOCK_FLOOR_SECS)), Ok(()));
+        assert_eq!(connect_gate(TransportSecurity::PlainHttp, None), Ok(()));
+    }
+
+    #[test]
+    fn a_url_must_have_the_scheme_of_the_transport_security() {
+        let tls = TransportSecurity::Tls(anchor());
+        let plain = TransportSecurity::PlainHttp;
+        assert!(scheme_fits(plain, "http://ddi.example/DEFAULT"));
+        assert!(!scheme_fits(plain, "https://ddi.example/DEFAULT"));
+        assert!(scheme_fits(tls, "https://ddi.example/DEFAULT"));
+        assert!(!scheme_fits(tls, "http://ddi.example/DEFAULT"));
+        // Every requested URL is rebuilt with a lower-case scheme, so another spelling is refused.
+        assert!(!scheme_fits(plain, "HTTP://ddi.example/DEFAULT"));
+        assert!(!scheme_fits(tls, "HTTPS://ddi.example/DEFAULT"));
+        assert!(!scheme_fits(tls, "httpsx://ddi.example/DEFAULT"));
+        assert!(!scheme_fits(plain, ""));
+    }
+
+    #[test]
+    fn the_urls_of_an_accepted_endpoint_fit_its_security() {
+        let plain = accept(config("http://10.0.0.2:8080/DEFAULT"), true)
+            .ok()
+            .unwrap();
+        assert!(scheme_fits(plain.security, &poll(&plain.endpoint).url));
+        let tls = accept_with(
+            config("HTTPS://DDI.Example/DEFAULT").with_trust_anchor(anchor()),
+            false,
+            true,
+        )
+        .ok()
+        .unwrap();
+        assert!(scheme_fits(tls.security, &poll(&tls.endpoint).url));
+        let planned = link(
+            &tls.endpoint,
+            &href("HTTPS://ddi.example/DEFAULT/controller/v1/dev-1/deploymentBase/7"),
+        )
+        .ok()
+        .unwrap();
+        assert!(scheme_fits(tls.security, &planned.url));
+    }
+
     #[test]
     fn scheme_rule() {
-        assert!(matches!(
-            accept(config("https://ddi.example/DEFAULT"), true),
-            Err(DdiTransportError::TlsUnavailable)
-        ));
         assert!(matches!(
             accept(config("http://ddi.example/DEFAULT"), false),
             Err(DdiTransportError::InsecureHttp)
@@ -228,6 +388,7 @@ mod tests {
         )
         .ok()
         .unwrap();
+        assert_eq!(accepted.security, TransportSecurity::PlainHttp);
         assert_eq!(accepted.timeout, Duration::from_secs(3));
         assert_eq!(accepted.deadline, juggler::ota::ddi::DEFAULT_DEADLINE);
         assert!(!alloc::format!("{:?}", accepted.token).contains("0"));

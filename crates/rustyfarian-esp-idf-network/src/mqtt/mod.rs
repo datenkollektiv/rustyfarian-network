@@ -13,6 +13,14 @@
 //! waiting for a retry timer. Both tiers share this behaviour through
 //! `juggler::mqtt::SessionMachine` (ADR 022).
 //!
+//! # TLS (`mqtt-tls`)
+//!
+//! `MqttBuilder::with_trust_anchor` switches the session to `mqtts://`,
+//! verified against one compiled-in CA certificate (ADR 028, D8); without it
+//! the session is plain `mqtt://`, and there is no other way to `mqtts://`.
+//! Every `mqtts://` attempt waits for the wall clock to pass 2024-01-01, and
+//! for [`MqttConfig::tls_heap_reserve`] free heap when the firmware sets one.
+//!
 //! # Quick start
 //!
 //! ```ignore
@@ -146,10 +154,11 @@ use std::time::Duration;
 pub use pennant::{SimpleLed, StatusLed};
 
 use juggler::mqtt::{
-    format_broker_url, in_callback, next_state, validate_broker_host, AckOutcome, CallbackScope,
-    MqttClient, MqttEvent, NetworkGate, PendingAcks, PendingPublish, SessionInput, SubscribeClient,
-    TryClient,
+    format_broker_url, format_tls_broker_url, in_callback, next_state, validate_broker_host,
+    AckOutcome, CallbackScope, MqttClient, MqttEvent, NetworkGate, PendingAcks, PendingPublish,
+    SessionInput, SubscribeClient, TryClient,
 };
+use juggler::tls::ServerName;
 
 mod connect_port;
 mod runner;
@@ -176,6 +185,12 @@ pub use juggler::mqtt::{
     validate_subscribe_filter, LwtConfig, MqttConfig, MqttConnectionState, QoS,
     DEFAULT_MQTT_TASK_STACK_SIZE,
 };
+/// Whether esp-mqtt has its TLS transport (`CONFIG_MQTT_TRANSPORT_SSL`, on by default); without it an `mqtts://` URL could never connect.
+const MQTT_TRANSPORT_SSL: bool = cfg!(esp_idf_mqtt_transport_ssl);
+
+// The compiled-in CA of an `mqtts://` session, the same type the DDI transport takes (`juggler::tls`, D8).
+#[cfg(feature = "mqtt-tls")]
+pub use juggler::tls::{TrustAnchor, TrustAnchorError};
 
 /// Error returned by the `try_publish*` family when the publish cannot
 /// complete without blocking.
@@ -198,6 +213,12 @@ pub type TryPublishError = juggler::mqtt::TryPublishError<anyhow::Error>;
 ///
 /// The same default as the esp-hal tier, so both pace reconnects alike (ADR 022).
 pub const DEFAULT_RECONNECT_TIMEOUT_MS: u64 = 10_000;
+
+/// Free heap an `mqtts://` attempt needs when [`MqttConfig::tls_heap_reserve`] is unset, in bytes: none.
+///
+/// esp-mqtt allocates its TLS session inside its own task, and a failed allocation ends that attempt with an error event the session machine paces like any failed connect, so this tier checks nothing by default.
+/// The esp-hal tier builds the session itself and defaults to 36 KiB (ADR 022: same name, tier-specific value).
+pub const DEFAULT_MQTT_TLS_HEAP_RESERVE: usize = 0;
 
 /// Stack size for the `MqttBuilder` event loop thread (`mqtt-events`).
 ///
@@ -457,6 +478,8 @@ pub struct MqttBuilder<'a> {
     on_message: Option<OnMessageCallback>,
     subscribe_topics: Vec<(String, QoS)>,
     startup: Option<StartupMessage>,
+    /// Set only through `with_trust_anchor` (`mqtt-tls`); `Some` selects `mqtts://`.
+    trust_anchor: Option<juggler::tls::TrustAnchor>,
 }
 
 impl<'a> MqttBuilder<'a> {
@@ -469,6 +492,7 @@ impl<'a> MqttBuilder<'a> {
             on_message: None,
             subscribe_topics: Vec::new(),
             startup: None,
+            trust_anchor: None,
         }
     }
 
@@ -668,6 +692,43 @@ impl<'a> MqttBuilder<'a> {
         self
     }
 
+    /// Experimental: API may change before 1.0.
+    ///
+    /// Connects `mqtts://` and verifies the broker against `anchor`, the one
+    /// compiled-in CA certificate (ADR 028, D8); needs the `mqtt-tls` feature.
+    ///
+    /// Without an anchor the session is plain `mqtt://`; with one it is
+    /// `mqtts://` only and never falls back to `mqtt://`. esp-mqtt verifies
+    /// the chain against the anchor alone (no global CA store, no certificate
+    /// bundle) and the certificate against [`MqttConfig`]'s host. The port
+    /// stays the configured one: set the broker's TLS port yourself (often
+    /// 8883).
+    ///
+    /// Every connect attempt waits for the wall clock: until it is at or
+    /// after `juggler::tls::WALL_CLOCK_FLOOR_SECS` (2024-01-01) the attempt is
+    /// skipped, one WARN per boot is logged and the session retries after its
+    /// reconnect delay. The firmware sets the clock (SNTP).
+    ///
+    /// [`build`](Self::build) refuses a host that is not a TLS server name
+    /// (an IPv6 literal, a port or a scheme in it) and an image built without
+    /// `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`, with
+    /// `CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY` or without esp-mqtt's
+    /// `CONFIG_MQTT_TRANSPORT_SSL`. A second call replaces the first.
+    ///
+    /// ```no_run
+    /// use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, MqttConfig, TrustAnchor};
+    ///
+    /// const CA_PEM: &[u8] = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n\0";
+    /// let anchor = TrustAnchor::from_pem(CA_PEM).unwrap();
+    /// let builder = MqttBuilder::new(MqttConfig::new("broker.example", 8883, "node-1"))
+    ///     .with_trust_anchor(anchor);
+    /// ```
+    #[cfg(feature = "mqtt-tls")]
+    pub fn with_trust_anchor(mut self, anchor: TrustAnchor) -> Self {
+        self.trust_anchor = Some(anchor);
+        self
+    }
+
     /// Starts the background session and returns an [`MqttHandle`].
     ///
     /// `network` is the Wi-Fi link the session is gated on: no broker attempt
@@ -683,8 +744,10 @@ impl<'a> MqttBuilder<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the configuration is invalid, or if the event-loop or
-    /// the session-runner thread cannot be spawned.
+    /// Returns an error if the configuration is invalid, if a trust anchor is
+    /// set and the host is no TLS server name or the image cannot check
+    /// certificate dates, or if the event-loop or the session-runner thread
+    /// cannot be spawned.
     pub fn build(self, network: &WiFiManager) -> anyhow::Result<MqttHandle> {
         let config = self.config;
 
@@ -703,13 +766,31 @@ impl<'a> MqttBuilder<'a> {
             validate_publish_topic(&message.topic)
                 .map_err(|e| anyhow::anyhow!("invalid startup-message topic: {}", e))?;
         }
+        if self.trust_anchor.is_some() {
+            ServerName::new(config.host)
+                .map_err(|e| anyhow::anyhow!("invalid MQTT host for mqtts://: {}", e))?;
+            if !crate::tls::TLS_AVAILABLE {
+                anyhow::bail!(
+                    "mqtts:// refused: this image cannot check certificate dates (build it with CONFIG_MBEDTLS_HAVE_TIME_DATE=y and without CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY)"
+                );
+            }
+            if !MQTT_TRANSPORT_SSL {
+                anyhow::bail!(
+                    "mqtts:// refused: esp-mqtt was built without its TLS transport (CONFIG_MQTT_TRANSPORT_SSL=y)"
+                );
+            }
+        }
 
         // Owned copies of everything the client needs: it is created later, on
         // the first readiness, so the values must outlive `build`.
         // `ClientConfig::create` consumes them into the client, and
         // `esp_mqtt_client_init()` strdup()'s what it needs, so nothing outlives
         // the first connect. No Box::leak required.
-        let url = format_broker_url(config.host, config.port);
+        // An anchor is the only way to `mqtts://`, and with one there is no `mqtt://`.
+        let url = match self.trust_anchor {
+            Some(_) => format_tls_broker_url(config.host, config.port),
+            None => format_broker_url(config.host, config.port),
+        };
         let client_id = config.client_id.to_string();
         // Kept apart from `ClientConfig`, which carries the credentials, so the
         // `connecting to` line reads only these two values.
@@ -739,6 +820,10 @@ impl<'a> MqttBuilder<'a> {
                 qos: lwt.qos(),
                 retain: lwt.retain(),
             }),
+            trust_anchor: self.trust_anchor,
+            tls_heap_reserve: config
+                .tls_heap_reserve
+                .unwrap_or(DEFAULT_MQTT_TLS_HEAP_RESERVE),
         };
 
         // Session inputs. The event loop and the link's readiness sink report

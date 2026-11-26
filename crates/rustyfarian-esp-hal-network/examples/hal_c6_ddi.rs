@@ -12,7 +12,8 @@
 //!
 //! The example enables `ota-ddi-insecure-http`, the plain-HTTP lab opt-in of the fleet DDI profile §1, and the library logs one WARN per boot for it.
 //! Anyone on the segment can read the token and forge polls and feedback: run it only on an isolated IoT segment against a lab server.
-//! A release image leaves the feature out (TLS is the next round, on both tiers), and `https://` is refused until then.
+//! A release image leaves the feature out and talks `https://` only, which needs a wall clock this tier has no source for yet; `hal_c6_tls_acceptance` sets one when the image is built.
+//! The ESP-IDF tier serves HTTPS (`idf_c6_ddi_tls`).
 //! The token is compiled into the image: never flash a lab image outside the lab, and rotate a token that was used over HTTP.
 //!
 //! # Fleet-side prerequisites
@@ -85,5 +86,14 @@ async fn main(spawner: Spawner) {
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     let boot = Instant::now();
 
-    ddi_app::run(spawner, boot, BOARD, peripherals.WIFI, peripherals.FLASH).await
+    ddi_app::run(
+        spawner,
+        boot,
+        BOARD,
+        ddi_app::Nudge::Plain,
+        peripherals.WIFI,
+        peripherals.FLASH,
+        async |_| Ok(()),
+    )
+    .await
 }

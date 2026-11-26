@@ -55,6 +55,12 @@ mqtt = [
     "embassy-net?/dns",
 ]
 
+# mqtt-tls: `MqttBuilder::with_trust_anchor`, the same name as on the ESP-IDF tier (ADR 028, D8, ADR 022).
+# Brings the shared TLS stack (`tls`), so it builds Mbed TLS and needs esp-clang (`CLANG_PATH`) like `ota-ddi`.
+# With an anchor every connection runs one Mbed TLS session under minimq (`mqtts://` only, no fallback).
+# Supported on `esp32c3`, `esp32c6` and `esp32s3`; the classic ESP32 is not built or linted with it.
+mqtt-tls = ["mqtt", "tls"]
+
 # espnow: ESP-NOW over esp-radio `esp_now` (ADR 020). Implies `wifi` (the radio, `esp_rtos`,
 # the heap and embassy-time come with it) and enables the `espnow` domain of juggler.
 # Supported on `esp32c3` and `esp32c6`. `esp-radio/coex` stays off (BLE/802.15.4 only).
@@ -87,14 +93,31 @@ ota = [
 # Brings the record store's NOR-flash backend (`juggler/ota-flash-kv`) and DNS for the DDI server
 # name (`embassy-net/dns`, which also raises the socket budget of the station stack).
 # Pulls serde, serde_json and `alloc`: the firmware provides the global allocator (`wifi` brings `esp-alloc`).
+# `https://` runs over the shared TLS stack (`tls`, ADR 028), so it needs what `tls` needs.
 ota-ddi = [
     "ota",
     "juggler/ota-ddi",
     "juggler/ota-flash-kv",
     "embassy-net?/dns",
+    "tls",
 ]
 # Lab opt-in: lets the DDI client talk plain `http://` (WARN once per boot); never for a release image.
 ota-ddi-insecure-http = ["ota-ddi"]
+
+# tls: the TLS stack every TLS session of the crate shares (`tls`, ADR 028, D8): the one Mbed TLS
+# instance, its generator over the radio's entropy, the socket gate and the wall clock (`tls::set_wall_clock`).
+# Builds Mbed TLS from source (`mbedtls-rs`): needs a clang with RISC-V and Xtensa back ends
+# (`CLANG_PATH`) and CMake 3.19 or newer.
+# Mbed TLS takes its C library functions and its entropy source from `esp-radio`, so an image that
+# links it also needs `wifi`; the crate adds no libc shim of its own (ADR 028, link check).
+# It does not imply `wifi`, so `ota-ddi` keeps its feature closure; `esp-hal` is for the generator.
+tls = [
+    "embassy",
+    "juggler/tls",
+    "dep:esp-hal",
+    "dep:mbedtls-rs",
+    "dep:rand_core",
+]
 
 # provisioning: SoftAP captive-portal (always requires wifi + embassy).
 # `esp-storage` is required for the flash credential store on RISC-V targets.
@@ -247,6 +270,12 @@ rustyfarian-esp-hal-ws2812 = { workspace = true, optional = true }
 
 minimq                  = { workspace = true, optional = true }
 
+# The shared TLS stack (`tls`, ADR 028); feature set and build tools: see the workspace manifest.
+mbedtls-rs              = { workspace = true, optional = true }
+# The generator trait `mbedtls_rs::Tls::new` takes; `mbedtls-rs` does not re-export it.
+# Not the workspace entry, which is the 0.6 line of the LoRa stack.
+rand_core               = { version = "0.10", default-features = false, optional = true }
+
 # Host tests get their critical-section implementation from `host_critical_section` in lib.rs,
 # not from `critical-section/std`: that feature selects `restore-state-bool`, which cannot
 # coexist with the `restore-state-none` that `esp-idf-hal/critical-section` (a dev-dependency
@@ -362,3 +391,29 @@ required-features = ["wifi", "mqtt", "ota-ddi-insecure-http", "esp32c3", "rt", "
 [[example]]
 name = "hal_c6_ddi"
 required-features = ["wifi", "mqtt", "ota-ddi-insecure-http", "esp32c6", "rt", "embassy", "unstable"]
+
+# Link probes of the TLS stack (ADR 028); removed after the hardware acceptance of the TLS session.
+[[example]]
+name = "hal_c3_tls_link"
+required-features = ["wifi", "ota-ddi", "esp32c3", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_c6_tls_link"
+required-features = ["wifi", "ota-ddi", "esp32c6", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_esp32s3_tls_link"
+required-features = ["wifi", "ota-ddi", "esp32s3", "rt", "embassy", "unstable"]
+
+# The bench images of the TLS hardware acceptance (ADR 028), kept as its regression check.
+[[example]]
+name = "hal_c3_tls_acceptance"
+required-features = ["wifi", "mqtt", "ota-ddi", "esp32c3", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_c6_tls_acceptance"
+required-features = ["wifi", "mqtt", "ota-ddi", "esp32c6", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_esp32s3_tls_acceptance"
+required-features = ["wifi", "mqtt", "ota-ddi", "esp32s3", "rt", "embassy", "unstable"]

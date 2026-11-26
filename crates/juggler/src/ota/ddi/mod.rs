@@ -8,7 +8,9 @@
 //! [`admit_retrieved`] is the admission step after [`PollAction::RetrieveDeployment`]: document validity, skip, chip and version gates in the profile's order, ending in a [`DeploymentVerdict`].
 //! [`VerdictSender`] delivers the persisted terminal verdict (30 s pacing, the 200/404/410 rule, the consecutive-401 rule), [`CancelMachine`] answers a `cancelAction` on the cancel path, and [`FeedbackPost`] builds every feedback, the `proceeding` progress included.
 //! [`decide_download_retry`] is the retry policy of a failed artifact download: transient errors back off ([`download_retry_backoff`]) inside one deadline, the rest are final.
-//! [`DdiTransportConfig`], [`DdiTransportError`] (with [`DdiTransportError::into_outcome`]), [`check_scheme`] and [`DdiStackMarks`] are the parts both tiers' `DdiTransport` and runtime share.
+//! [`DdiTransportConfig`], [`DdiTransportError`] (with [`DdiTransportError::into_outcome`]) and [`DdiStackMarks`] are the parts both tiers' `DdiTransport` and runtime share.
+//! The TLS policy is flat and shared too (ADR 027, ADR 028): [`TrustAnchor`] is the one compiled-in CA certificate, [`select_security`] turns the base URL's scheme into a [`TransportSecurity`] with no way from `https` to plain HTTP, and [`tls_clock_gate`] refuses every TLS connect until the wall clock is set; [`WallClockAnchor`] is the clock of a tier without one.
+//! The pure parts of a tier's TLS session are here as well (ADR 028): [`ServerName`] is the NUL-terminated copy of the configured host the server certificate is verified against, [`VerifyResult`] names the Mbed TLS verify flags for the log, and [`TlsFailure`] maps every way a TLS connect fails onto the transport errors.
 //! [`DdiWorker`] composes those machines in the order of the ESP-IDF `ota-worker` thread (ADR 023 rung 3, decision 2: one composition for a thread and for an async task), [`DownloadFlow`] the retry, give-up and settle flow of one download, and [`plan_boot`], [`repair_at_boot`] and [`after_repair`] the flat boot sequence of a runtime's start; the health policy machine is [`HealthFlow`](crate::ota::health::HealthFlow).
 //! [`DdiSettings`] is the platform-neutral configuration of a tier's DDI runtime (stacks, timings, the board name), [`WALL_CLOCK_FLOOR_SECS`] the rule that decides when a wall clock counts as set and [`nudge_topic`] the exact MQTT topic of the nudge.
 //!
@@ -27,11 +29,19 @@ mod retry;
 mod scenarios;
 mod schedule;
 mod settings;
+mod tls;
+mod tls_session;
 mod token;
 mod transport;
 pub mod wire;
 mod worker;
 
+/// The shared TLS rules (`juggler::tls`), re-exported so DDI code keeps one import path.
+pub use crate::tls::{
+    certificate_time, civil_time, clock_is_set, CivilTime, ServerName, ServerNameError,
+    TrustAnchor, TrustAnchorError, VerifyResult, WallClockAnchor, MAX_CIVIL_YEAR,
+    MAX_SERVER_NAME_BYTES, MAX_TRUST_ANCHOR_BYTES, WALL_CLOCK_FLOOR_SECS,
+};
 pub use admission::{
     admit_deployment, admit_retrieved, AdmissionFacts, AdmittedOffer, DeploymentVerdict, Refusal,
 };
@@ -68,15 +78,15 @@ pub use schedule::{
     MIN_POLL_INTERVAL,
 };
 pub use settings::{
-    clock_is_set, nudge_topic, DdiSettings, DdiSettingsError, DdiStacks, DdiTimings,
-    DDI_MIN_STACK_BYTES, WALL_CLOCK_FLOOR_SECS,
+    nudge_topic, DdiSettings, DdiSettingsError, DdiStacks, DdiTimings, DDI_MIN_STACK_BYTES,
 };
+pub use tls::{select_security, tls_clock_gate, TransportSecurity};
+pub use tls_session::TlsFailure;
 pub use token::{
     DdiToken, DdiTokenError, Secret, AUTHORIZATION_MAX_LEN, TOKEN_MAX_LEN, TOKEN_MIN_LEN,
 };
 pub use transport::{
-    check_scheme, DdiStackMarks, DdiTransportConfig, DdiTransportError, DEFAULT_DEADLINE,
-    DEFAULT_TIMEOUT,
+    DdiStackMarks, DdiTransportConfig, DdiTransportError, DEFAULT_DEADLINE, DEFAULT_TIMEOUT,
 };
 pub use worker::{
     DdiRequest, DdiWorker, Stamp, Wake, WorkerAction, WorkerConfig, WorkerEvent, WorkerInput,

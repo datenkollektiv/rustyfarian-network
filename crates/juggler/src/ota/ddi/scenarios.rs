@@ -18,10 +18,10 @@
 //! | S-DEV-04 `read_bounded` | the server must see the connection closed early: a real socket | `ResponseBody` tests in `response.rs`; the cap itself is `s_dev_04` below |
 //! | S-ORIG-01 exit code 2 and the single log line | a process start | `DdiRuntime::new` refuses before any I/O (IDF); `[app] refusing to start` in `crates/rustyfarian-esp-idf-network/examples/common/ddi_app.rs`; the refusal cases are `s_orig_01` below and `base_url_refusals_name_the_case` in `endpoint.rs` |
 //! | S-ORIG-02, S-ORIG-04 WARN lines | log output | IDF worker `[ota] DDI poll link refused`, transport `DDI link refused`; the behaviour is `s_orig_02` and `s_orig_04` below |
-//! | S-HYG-01 `http://` part | a build-time opt-in | the `ota-ddi-insecure-http` feature (`just check-ota-ddi-idf`), `https://` refused with `TlsUnavailable` until S1; the plain-MQTT part is F7 below |
-//! | S-TLS-02 | a TLS stack: an untrusted CA, a wrong name or an expired certificate | the TLS round S1 to S4 (the HTTPS acceptance row of the feature doc), on the image a device runs |
+//! | S-HYG-01 `http://` part | a build-time opt-in | the `ota-ddi-insecure-http` feature (`just check-ota-ddi-idf`); the rule itself is `security_rule_table` and `https_never_selects_plain_http` in `tls.rs`; the plain-MQTT part is F7 below |
+//! | S-TLS-02 | a TLS stack: an untrusted CA, a wrong name or an expired certificate | the TLS round S1 to S4 (the HTTPS acceptance row of the feature doc), on the image a device runs; the clock gate before the connect is `clock_gate_fails_closed` in `tls.rs` |
 //! | S-HYG-02 untrusted certificate, plaintext on a TLS port | a TLS stack | the TLS round S1 to S4; the http-link and redirect-to-http parts are `s_hyg_02` below |
-//! | S-HYG-03 | environment variables, trust anchors, proxies | no provisioning key for an anchor or an opt-in exists (T10 identity rule); the TLS round |
+//! | S-HYG-03 | environment variables, trust anchors, proxies | no provisioning key for an anchor or an opt-in exists (T10 identity rule); `TrustAnchor` takes only `'static` text (`tls.rs`) |
 //! | S-HYG-04 "never logged" | log output | `Secret` redaction tests in `token.rs`, `scripts/check-no-credential-logging.sh`; the request side is `s_hyg_04` below |
 //! | S-HYG-05 malformed status line, "never logged" | the HTTP parser and the logs | the transport (`response.rs`); the no-echo part is `s_hyg_05` below |
 //!
@@ -894,6 +894,12 @@ struct Device {
     cancel_at_giveup: bool,
     /// Every failed attempt the retry policy sent back to a back-off: when it failed and why.
     download_retries: Vec<(Duration, OtaError)>,
+    /// Mirrors the esp-hal `https://` transport: one TLS session at a time, so a worker request during an attempt is turned away.
+    single_tls_session: bool,
+    /// Worker requests turned away for the TLS session.
+    deferred_requests: u32,
+    /// A request was turned away during the attempt that is running.
+    deferred_in_attempt: bool,
     /// Which composition drives the machines (see [`differential`]).
     driver: Driver,
     /// The machine driver's worker, rebuilt at each boot; started at the first poll cycle.
@@ -983,6 +989,9 @@ impl Device {
             cancel_after_failure: false,
             cancel_at_giveup: false,
             download_retries: Vec::new(),
+            single_tls_session: false,
+            deferred_requests: 0,
+            deferred_in_attempt: false,
             driver: DRIVER.get(),
             worker: None,
             worker_started: false,
@@ -1000,6 +1009,19 @@ impl Device {
     fn unhealthy(mut self, version: &str) -> Self {
         self.unhealthy.push(v(version));
         self
+    }
+
+    /// The esp-hal `https://` transport: while an attempt runs, every worker request answers `Unreachable` without reaching the server, and an attempt that ended after such a refusal rings the nudge bell.
+    fn single_tls_session(mut self) -> Self {
+        self.single_tls_session = true;
+        self
+    }
+
+    /// Ends the attempt: a request turned away during it asks for an early poll.
+    fn attempt_over(&mut self) {
+        if core::mem::take(&mut self.deferred_in_attempt) {
+            self.nudge();
+        }
     }
 
     /// Artifact bytes per simulated second; 0 downloads at once.
@@ -1041,6 +1063,14 @@ impl Device {
     }
 
     fn request(&mut self, srv: &mut Server, kind: Kind, url: &str, body: &str) -> RequestOutcome {
+        if self.single_tls_session
+            && kind != Kind::E8
+            && self.download.as_ref().is_some_and(|d| !d.waiting)
+        {
+            self.deferred_requests += 1;
+            self.deferred_in_attempt = true;
+            return RequestOutcome::Unreachable;
+        }
         let reply = srv.request(kind, url, body, self.now);
         outcome_of(reply, kind != Kind::E8)
     }
@@ -1115,6 +1145,8 @@ impl Device {
     /// The restart the download thread asks for, or the bootloader's fall-back after a rollback.
     fn reboot(&mut self, srv: &mut Server) {
         self.running_slot = self.boot_slot;
+        // The device rebuilds its transport, and the deferral flag with it.
+        self.deferred_in_attempt = false;
         self.boot(srv);
     }
 
@@ -1683,6 +1715,7 @@ impl Device {
                     match decision {
                         DownloadRetry::Retry { wait } => {
                             self.download_retries.push((self.now, e));
+                            self.attempt_over();
                             d.waiting = true;
                             d.last_error = Some(e);
                             d.due = self.now + wait;
@@ -2284,6 +2317,7 @@ impl Device {
             }
             DownloadFlowAction::Wait { until, error, .. } => {
                 self.download_retries.push((self.now, error));
+                self.attempt_over();
                 d.waiting = true;
                 d.last_error = Some(error);
                 d.due = until;
@@ -2956,6 +2990,8 @@ fn hex_of(doc: &Doc) -> String {
 
 /// S10: a cancel that arrives while the download runs stops it and is acknowledged on the cancel path; the
 /// attempt is cleared without a verdict and the old image keeps running.
+/// This holds for the ESP-IDF tier and for esp-hal `http://`; for esp-hal `https://` see
+/// `s10_hal_tls_poll_during_the_download_is_deferred` and the esp-hal tier gaps in `docs/features/ddi-client-v1.md`.
 #[test]
 fn s10_cancel_during_the_download_is_acknowledged() {
     differential(|| {
@@ -2993,6 +3029,97 @@ fn s10_cancel_during_the_download_is_acknowledged() {
         assert!(!d.kv.has("att_ver"), "the attempt is cleared");
         assert_eq!(d.running(), v("1.0.0"));
         assert_eq!(boots(&d), 1);
+        assert_eq!(feedback_problems(&srv), Vec::<String>::new());
+    });
+}
+
+/// S10 over esp-hal `https://`: one TLS session at a time, so the poll the nudge asks for during the download is turned away at once and never reaches the server; the cancel is not seen, the download completes, and the cancel is rejected at the first poll of the new image, as in S11.
+#[test]
+fn s10_hal_tls_poll_during_the_download_is_deferred() {
+    differential(|| {
+        let mut srv = Server::new();
+        srv.offer(&Doc::new("1", "1.1.0"));
+        let mut d = Device::new("1.0.0").download_rate(100).single_tls_session();
+        d.run_for(&mut srv, secs(2));
+        assert!(d.download.is_some(), "the download is in flight");
+
+        srv.cancel("1");
+        d.nudge();
+        d.run_for(&mut srv, secs(2000));
+
+        assert!(d.deferred_requests >= 1, "a request was turned away");
+        assert_eq!(d.running(), v("1.1.0"), "the download completed");
+        let restart = d
+            .events
+            .iter()
+            .filter(|(_, e)| *e == Event::Boot)
+            .nth(1)
+            .map(|(t, _)| *t)
+            .expect("the restart");
+        assert!(
+            srv.of(Kind::E4).iter().all(|r| r.t >= restart),
+            "no cancel retrieval during the download"
+        );
+        assert_eq!(d.cancel_results, [Some(CancelResult::Rejected)]);
+        let terminals = srv.terminals();
+        assert_eq!(terminals.len(), 1, "{:?}", bodies(&terminals));
+        assert_eq!(terminals[0].finished(), "success");
+        assert_eq!(feedback_problems(&srv), Vec::<String>::new());
+    });
+}
+
+/// S-DL-04 over esp-hal `https://`: a request turned away during an attempt rings the nudge bell after it, so the poll goes out in the retry wait and the cancel it finds is acknowledged.
+#[test]
+fn s_dl_04_hal_tls_cancel_in_the_retry_wait_after_a_deferred_poll() {
+    differential(|| {
+        let mut srv = Server::new();
+        srv.offer(&Doc::new("1", "1.1.0"));
+        srv.on(Kind::E8, status(503, ""));
+        let mut d = Device::new("1.0.0").single_tls_session();
+        d.deferred_in_attempt = true;
+        d.run_for(&mut srv, secs(1));
+        assert!(
+            d.download.as_ref().is_some_and(|x| x.waiting),
+            "in the back-off"
+        );
+
+        srv.cancel("1");
+        d.run_for(&mut srv, secs(60));
+
+        let polls = srv.of(Kind::E1);
+        assert_eq!(polls[1].t, secs(10), "the early poll in the retry wait");
+        assert_eq!(d.cancel_results, [Some(CancelResult::Acknowledged)]);
+        assert_eq!(d.download_errors, [OtaError::Cancelled]);
+        assert_eq!(srv.count(Kind::E8), 2, "no attempt after the cancel");
+        assert!(
+            srv.terminals().is_empty(),
+            "a cancelled attempt reports no verdict"
+        );
+        assert_eq!(feedback_problems(&srv), Vec::<String>::new());
+    });
+}
+
+/// A timer poll turned away during the download counts one failure, and the attempt is not disturbed.
+#[test]
+fn a_deferred_timer_poll_during_the_download_costs_one_failure() {
+    differential(|| {
+        let mut srv = Server::new();
+        srv.offer(&Doc::new("1", "1.1.0"));
+        let mut d = Device::new("1.0.0").download_rate(100).single_tls_session();
+        d.run_for(&mut srv, secs(2000));
+
+        assert_eq!(d.deferred_requests, 1, "one poll turned away");
+        let failures: Vec<u32> = d
+            .poll_verdicts
+            .iter()
+            .filter_map(|v| match v {
+                PollVerdict::BackOff { failures, .. } => Some(*failures),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failures, [1], "{:?}", d.poll_verdicts);
+        assert!(d.download_errors.is_empty(), "the attempt is undisturbed");
+        assert_eq!(d.running(), v("1.1.0"));
         assert_eq!(feedback_problems(&srv), Vec::<String>::new());
     });
 }

@@ -13,6 +13,13 @@
 //! * A startup message (typically a retained `online` flag) published on every
 //!   (re)connect via [`MqttBuilder::with_startup_message`].
 //! * Builder subscriptions re-issued after every reconnect.
+//! * `MqttBuilder::with_trust_anchor` behind the `mqtt-tls` feature, with the
+//!   ESP-IDF tier's name and argument: the session is `mqtts://` only, verified
+//!   against that one CA, and never falls back to `mqtt://`. Every attempt waits
+//!   for the wall clock (`tls::set_wall_clock`, one WARN per boot) and for
+//!   [`MqttConfig::tls_heap_reserve`] free heap ([`DEFAULT_MQTT_TLS_HEAP_RESERVE`]
+//!   by default); each connection runs a fresh Mbed TLS session with one bounded
+//!   handshake before the first MQTT byte.
 //! * Auto-reconnect at [`MqttConfig::reconnect_timeout_ms`] (default 10 s) after a
 //!   session error. A network watch polls the stack every 500 ms and ends the session
 //!   as soon as the Wi-Fi link or the IP configuration is gone; the runner then waits
@@ -85,6 +92,13 @@ pub use juggler::mqtt::{
     topic_matches_filter, validate_broker_port, validate_client_id, validate_publish_topic,
     validate_subscribe_filter, LwtConfig, MqttConfig, MqttConnectionState, QoS,
 };
+// The compiled-in CA of an `mqtts://` session, the same type the DDI transport takes (`juggler::tls`, D8).
+pub use juggler::tls::ServerNameError;
+#[cfg(feature = "mqtt-tls")]
+pub use juggler::tls::{TrustAnchor, TrustAnchorError};
+
+#[cfg(any(test, feature = "mqtt-tls"))]
+mod tls;
 
 /// Longest topic (publish or subscribe filter) the queues store, in bytes.
 pub const MAX_TOPIC_LEN: usize = 64;
@@ -110,10 +124,16 @@ pub const TCP_RX_BUFFER: usize = 1536;
 pub const TCP_TX_BUFFER: usize = 1536;
 /// Keep-alive advertised to the broker when [`MqttConfig::keep_alive_secs`] is unset.
 pub const DEFAULT_KEEP_ALIVE_SECS: u64 = 30;
-/// TCP connect and MQTT handshake budget when [`MqttConfig::connection_timeout_ms`] is unset.
+/// Bound of each connect phase (DNS lookup, TCP connect, TLS handshake, MQTT CONNECT, each its own window) when [`MqttConfig::connection_timeout_ms`] is unset.
 pub const DEFAULT_CONNECTION_TIMEOUT_MS: u64 = 5_000;
 /// Pause between reconnect attempts when [`MqttConfig::reconnect_timeout_ms`] is unset.
 pub const DEFAULT_RECONNECT_TIMEOUT_MS: u64 = 10_000;
+/// Free heap an `mqtts://` attempt needs when [`MqttConfig::tls_heap_reserve`] is unset, in bytes.
+///
+/// One Mbed TLS session takes about 22 KB (16 KiB inbound and 2 KiB outbound record, state, the parsed anchor), the handshake about 6 KiB more for a moment, and 8 KiB stay for the radio and fragmentation.
+/// The firmware sizes the heap (`esp_alloc::heap_allocator!`); this only skips an attempt while the free heap is below it, for example while an OTA download holds a second TLS session.
+/// It is a reading of the current free heap, not a reservation: a later allocation (the handshake, another TLS session) can still fail and end the attempt.
+pub const DEFAULT_MQTT_TLS_HEAP_RESERVE: usize = 36 * 1024;
 
 /// Errors reported by the bare-metal MQTT client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +152,10 @@ pub enum MqttError {
     TooManySubscriptions,
     /// [`MAX_RUNTIME_SUBSCRIPTIONS`] runtime subscriptions are already registered.
     RuntimeSubscriptionsFull,
+    /// A trust anchor was set (`mqtt-tls`) and the broker host is not a TLS
+    /// server name (an IPv6 literal, a port or another forbidden character);
+    /// the payload says which.
+    InvalidServerName(ServerNameError),
 }
 
 impl fmt::Display for MqttError {
@@ -150,6 +174,7 @@ impl fmt::Display for MqttError {
                 "more than {} runtime subscriptions",
                 MAX_RUNTIME_SUBSCRIPTIONS
             ),
+            Self::InvalidServerName(why) => write!(f, "invalid MQTT host for mqtts://: {}", why),
         }
     }
 }
@@ -364,6 +389,12 @@ pub(crate) fn parse_broker_host(host: &str) -> Result<BrokerHost<'_>, MqttError>
     classify_broker_host(host).map_err(MqttError::InvalidConfig)
 }
 
+/// The TLS server name of an `mqtts://` broker host, checked at build time; the certificate is verified against it and it goes out as SNI.
+#[cfg(any(test, feature = "mqtt-tls"))]
+pub(crate) fn tls_server_name(host: &str) -> Result<juggler::tls::ServerName, MqttError> {
+    juggler::tls::ServerName::new(host).map_err(MqttError::InvalidServerName)
+}
+
 /// Build-time validation shared by the runner and the host tests.
 pub(crate) fn validate_config(config: &MqttConfig<'_>) -> Result<(), MqttError> {
     parse_broker_host(config.host)?;
@@ -459,6 +490,51 @@ mod tests {
             parse_broker_host("999.1.1.1"),
             Err(MqttError::InvalidConfig(_))
         ));
+    }
+
+    #[test]
+    fn tls_server_name_takes_a_dns_name_or_an_ipv4_literal() {
+        assert_eq!(
+            tls_server_name("broker.local").map(|n| n.as_str() == "broker.local"),
+            Ok(true)
+        );
+        assert_eq!(
+            tls_server_name("10.0.0.2").map(|n| n.as_str() == "10.0.0.2"),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn tls_server_name_refuses_ipv6_a_port_and_forbidden_characters() {
+        assert_eq!(
+            tls_server_name("[::1]").map(|_| ()),
+            Err(MqttError::InvalidServerName(ServerNameError::Ipv6Literal))
+        );
+        assert_eq!(
+            tls_server_name("::1").map(|_| ()),
+            Err(MqttError::InvalidServerName(ServerNameError::ForbiddenChar))
+        );
+        assert_eq!(
+            tls_server_name("broker.local:8883").map(|_| ()),
+            Err(MqttError::InvalidServerName(ServerNameError::ForbiddenChar))
+        );
+        assert_eq!(
+            tls_server_name("broker_1").map(|_| ()),
+            Err(MqttError::InvalidServerName(ServerNameError::ForbiddenChar))
+        );
+        assert_eq!(
+            tls_server_name("").map(|_| ()),
+            Err(MqttError::InvalidServerName(ServerNameError::Empty))
+        );
+    }
+
+    #[test]
+    fn invalid_server_name_displays_its_reason() {
+        let e = MqttError::InvalidServerName(ServerNameError::Ipv6Literal);
+        assert_eq!(
+            alloc::format!("{}", e),
+            "invalid MQTT host for mqtts://: TLS server name is an IPv6 literal"
+        );
     }
 
     #[test]

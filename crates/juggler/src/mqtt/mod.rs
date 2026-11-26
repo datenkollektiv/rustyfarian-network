@@ -46,13 +46,28 @@ pub fn connection_wait_iterations(timeout_ms: u64) -> u64 {
 
 /// Formats the `mqtt://` URL used to connect to the broker.
 ///
-/// This is the single place where the URL scheme is chosen; a future TLS
-/// variant would change the prefix here.
+/// This and [`format_tls_broker_url`] are the only places where the URL
+/// scheme is chosen.
 ///
 /// Requires the `std` feature (returns an owned [`String`]).
 #[cfg(feature = "std")]
 pub fn format_broker_url(host: &str, port: u16) -> String {
     format!("mqtt://{}:{}", host, port)
+}
+
+/// Experimental: API may change before 1.0.
+///
+/// Formats the `mqtts://` URL of a broker session verified against a
+/// compiled-in trust anchor (ADR 028, D8).
+///
+/// A tier calls it only when the firmware set a
+/// [`TrustAnchor`](crate::tls::TrustAnchor), so `mqtts://` cannot be chosen
+/// without one; the port is the caller's, with no implicit 8883.
+///
+/// Requires the `std` feature (returns an owned [`String`]).
+#[cfg(feature = "std")]
+pub fn format_tls_broker_url(host: &str, port: u16) -> String {
+    format!("mqtts://{}:{}", host, port)
 }
 
 // ── Validation ───────────────────────────────────────────────────────────────
@@ -480,7 +495,9 @@ pub struct MqttConfig<'a> {
     pub client_id: &'a str,
     /// Keep-alive interval in seconds (default: 30)
     pub keep_alive_secs: Option<u64>,
-    /// Connection timeout in milliseconds (default: 5000)
+    /// Connection timeout in milliseconds (default: 5000).
+    ///
+    /// The bare-metal tier applies it to each connect phase on its own (DNS lookup, TCP connect, TLS handshake, MQTT CONNECT), not as a total.
     pub connection_timeout_ms: Option<u64>,
     /// Interval between automatic reconnection attempts in milliseconds.
     ///
@@ -492,6 +509,14 @@ pub struct MqttConfig<'a> {
     /// Set via [`with_task_stack_size`](Self::with_task_stack_size).
     /// The bare-metal tier ignores this field.
     pub task_stack_size: usize,
+    /// Free heap, in bytes, an `mqtts://` attempt needs before it starts its TLS session.
+    ///
+    /// Below it the attempt is skipped with a WARN and paced like a failed connect.
+    /// It is a reading of the current free heap, not a reservation: memory taken after the check (the handshake, another TLS session) can still make the attempt fail.
+    /// `None` (the default) takes the tier default: 36 KiB on the bare-metal tier, which builds its own Mbed TLS session, and no check on ESP-IDF, where esp-mqtt allocates its own.
+    /// `Some(0)` switches the check off; plain `mqtt://` never checks.
+    /// Set via [`with_tls_heap_reserve`](Self::with_tls_heap_reserve).
+    pub tls_heap_reserve: Option<usize>,
     lwt: Option<LwtConfig<'a>>,
     username: Option<&'a str>,
     password: Option<&'a str>,
@@ -517,6 +542,7 @@ impl<'a> core::fmt::Debug for MqttConfig<'a> {
             .field("connection_timeout_ms", &self.connection_timeout_ms)
             .field("reconnect_timeout_ms", &self.reconnect_timeout_ms)
             .field("task_stack_size", &self.task_stack_size)
+            .field("tls_heap_reserve", &self.tls_heap_reserve)
             .field("lwt", &self.lwt)
             .field("username", &redacted_username)
             .field("password", &redacted_password)
@@ -535,6 +561,7 @@ impl<'a> MqttConfig<'a> {
             connection_timeout_ms: None,
             reconnect_timeout_ms: None,
             task_stack_size: DEFAULT_MQTT_TASK_STACK_SIZE,
+            tls_heap_reserve: None,
             lwt: None,
             username: None,
             password: None,
@@ -608,6 +635,16 @@ impl<'a> MqttConfig<'a> {
     /// No effect on the bare-metal tier.
     pub fn with_task_stack_size(mut self, bytes: usize) -> Self {
         self.task_stack_size = bytes;
+        self
+    }
+
+    /// Sets the free heap, in bytes, an `mqtts://` attempt needs before it starts its TLS session.
+    ///
+    /// The firmware sizes its heap; this only skips an attempt while the free heap is below `bytes`, for example while another TLS session (an OTA download) runs, and reserves nothing.
+    /// A skipped attempt is logged and retried at the reconnect interval.
+    /// `0` switches the check off; see [`tls_heap_reserve`](Self::tls_heap_reserve) for the tier defaults.
+    pub fn with_tls_heap_reserve(mut self, bytes: usize) -> Self {
+        self.tls_heap_reserve = Some(bytes);
         self
     }
 
@@ -1317,14 +1354,14 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "std")]
-    use super::format_broker_url;
     use super::{
         connection_wait_iterations, next_state, resolve_client_id, topic_matches_filter,
         validate_broker_host, validate_broker_port, validate_client_id, validate_publish_topic,
         validate_subscribe_filter, validate_topic, MqttConnectionState, MqttEvent, SessionPhase,
         CLIENT_ID_MAX_LEN, TOPIC_MAX_LEN,
     };
+    #[cfg(feature = "std")]
+    use super::{format_broker_url, format_tls_broker_url};
 
     // ── connection_wait_iterations ───────────────────────────────────────────
 
@@ -1370,6 +1407,19 @@ mod tests {
         assert_eq!(
             format_broker_url("broker.example.com", 8883),
             "mqtt://broker.example.com:8883"
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn tls_broker_url_keeps_the_caller_port() {
+        assert_eq!(
+            format_tls_broker_url("broker.example.com", 8883),
+            "mqtts://broker.example.com:8883"
+        );
+        assert_eq!(
+            format_tls_broker_url("192.168.1.100", 1883),
+            "mqtts://192.168.1.100:1883"
         );
     }
 
@@ -2618,6 +2668,7 @@ mod tests {
         assert_eq!(config.connection_timeout_ms, None);
         assert_eq!(config.reconnect_timeout_ms, None);
         assert_eq!(config.task_stack_size, DEFAULT_MQTT_TASK_STACK_SIZE);
+        assert_eq!(config.tls_heap_reserve, None);
         assert!(config.lwt().is_none());
         assert!(config.username().is_none());
 
@@ -2626,11 +2677,13 @@ mod tests {
             .with_keep_alive(15)
             .with_timeout(2500)
             .with_reconnect_timeout(30_000)
+            .with_tls_heap_reserve(40_960)
             .with_username_only("bob")
             .with_lwt(lwt);
         assert_eq!(config.keep_alive_secs, Some(15));
         assert_eq!(config.connection_timeout_ms, Some(2500));
         assert_eq!(config.reconnect_timeout_ms, Some(30_000));
+        assert_eq!(config.tls_heap_reserve, Some(40_960));
         assert_eq!(config.username(), Some("bob"));
         assert_eq!(config.password(), None);
         let lwt = config.lwt().expect("lwt set");
@@ -2638,6 +2691,7 @@ mod tests {
         assert_eq!(lwt.payload(), b"offline");
         assert_eq!(lwt.qos(), QoS::AtLeastOnce);
         assert!(lwt.retain());
+        assert_eq!(config.with_tls_heap_reserve(0).tls_heap_reserve, Some(0));
     }
 
     #[test]

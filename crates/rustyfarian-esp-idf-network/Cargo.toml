@@ -16,7 +16,7 @@ exclude = ["examples/idf_esp32s3_mqtt_lwt.rs", "examples/idf_c3_espnow_coordinat
 
 [package.metadata.docs.rs]
 default-target = "riscv32imc-esp-espidf"
-features = ["wifi", "mqtt", "lora", "espnow", "ota", "ota-ddi", "provisioning"]
+features = ["wifi", "mqtt", "mqtt-tls", "lora", "espnow", "ota", "ota-ddi", "provisioning"]
 # Note: docs.rs will use its own esp-idf build environment; the esp-idf-sys
 # crate is pre-built by docs.rs when the target is recognized.
 
@@ -44,6 +44,11 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(esp_idf_idf_target_esp32c6)',
     'cfg(esp_idf_idf_target_esp32h2)',
     'cfg(esp_idf_idf_target_esp32p4)',
+    # The DDI transport serves `https://` only when mbedTLS checks certificate dates and esp-tls verifies the server.
+    'cfg(esp_idf_mbedtls_have_time_date)',
+    'cfg(esp_idf_esp_tls_skip_server_cert_verify)',
+    # `mqtts://` needs esp-mqtt's TLS transport.
+    'cfg(esp_idf_mqtt_transport_ssl)',
 ] }
 
 [lib]
@@ -83,6 +88,11 @@ wifi = ["juggler/wifi", "juggler/std", "dep:pennant", "dep:rgb"]
 # mqtt: MQTT builder + handle, background event loop.
 mqtt = ["juggler/mqtt", "juggler/std", "dep:pennant", "dep:rgb"]
 
+# mqtt-tls: `MqttBuilder::with_trust_anchor`, `mqtts://` verified against one compiled-in CA (ADR 028, D8).
+# esp-mqtt brings the TLS stack, so nothing is added; the image needs `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`.
+# Same name on the esp-hal tier, so a consumer's `Cargo.toml` is the same on both tiers.
+mqtt-tls = ["mqtt"]
+
 # lora: SX1262 radio driver + LoRaWAN adapter for lorawan-device 0.12.
 # sx126x needs a `critical-section` provider; the final binary selects exactly
 # one (esp-idf-hal's `critical-section` feature or rustyfarian-esp-idf-power's
@@ -104,6 +114,8 @@ espnow = ["juggler/wifi", "juggler/espnow", "juggler/std", "juggler/embassy"]
 ota = ["juggler/ota", "dep:embedded-svc"]
 
 # ota-ddi: the credential-bound DDI transport and runtime (ADR 027), blocking on this tier.
+# HTTPS with one compiled-in trust anchor is the default transport; the image needs
+# `CONFIG_MBEDTLS_HAVE_TIME_DATE=y` (see `sdkconfig.ota.defaults`), else `https://` is refused.
 ota-ddi = ["ota", "juggler/ota-ddi"]
 
 # ota-ddi-insecure-http: lab opt-in that lets the DDI transport use an `http://` base URL.
@@ -227,3 +239,12 @@ required-features = ["wifi", "mqtt", "ota-ddi-insecure-http"]
 [[example]]
 name = "idf_c6_ddi"
 required-features = ["wifi", "mqtt", "ota-ddi-insecure-http"]
+
+# The release path of the DDI examples: HTTPS only, no plain-HTTP opt-in in the image, the nudge over mqtts://.
+[[example]]
+name = "idf_c3_ddi_tls"
+required-features = ["wifi", "mqtt-tls", "ota-ddi"]
+
+[[example]]
+name = "idf_c6_ddi_tls"
+required-features = ["wifi", "mqtt-tls", "ota-ddi"]

@@ -2,7 +2,9 @@
 //!
 //! [`DdiTransport`] is the credential-bound transport: one `async fn` per DDI endpoint, with the ESP-IDF tier's names, arguments and results; only [`DdiTransport::new`] also takes the station `Stack`.
 //! It takes the base URL, the controller id and the [`DdiToken`] once and builds every request itself; a server link ([`Href`]) is requested only after [`DdiEndpoint::check_href`] found it on the configured origin, at the [`CheckedUrl`] rebuilt from the checked parts.
-//! Redirects are never followed, plain `http://` needs the `ota-ddi-insecure-http` lab feature, and `https://` is refused until the TLS round lands, on both tiers.
+//! Redirects are never followed, and plain `http://` needs the `ota-ddi-insecure-http` lab feature.
+//! `https://` runs over the TLS session of this tier (ADR 028: `mbedtls-rs`) and never falls back to plain HTTP.
+//! [`DdiTransportConfig::with_trust_anchor`] takes the one compiled-in [`TrustAnchor`], and every connect passes the wall-clock gate ([`tls_clock_gate`]), which reads the clock the app sets with [`set_wall_clock`].
 //! The transport only performs I/O: it hands back the status, the raw `Retry-After` and the body ([`DdiResponse`]), and the DDI machine in `juggler::ota::ddi` decides what they mean.
 //!
 //! The record store opener ([`open_records`], [`Records`]) and the shared types of the runtime ([`DdiSettings`], [`DdiStackMarks`], [`HealthConfig`], ...) are here as on the ESP-IDF tier.
@@ -12,7 +14,7 @@
 //! The app subscribes [`DdiNudge::topic`] with `MqttHandle::subscribe` and hands every inbound topic to [`DdiNudge::on_message`]; the restart callback ([`RestartFn`]) is the only place the device is ever reset.
 //! The runtime composes the machines of `juggler::ota::ddi` (`DdiWorker`, `DownloadFlow`, `HealthFlow`, the boot plan functions) and only performs their actions (ADR 023).
 //!
-//! Gaps of this tier: no TLS (as on the ESP-IDF tier), no IPv6 server address, no wall clock (a `Retry-After` date is ignored and feedback carries no timestamp), and no stack high-water marks ([`DdiHandle::stack_high_water`] is always `None`).
+//! Gaps of this tier: one TLS session at a time (over `https://` a request while the artifact download runs is turned away with `ServerUnreachable`), no IPv6 server address, no wall clock of its own (the app sets it with [`set_wall_clock`] for the TLS clock gate; a `Retry-After` date is still ignored and feedback carries no timestamp), and no stack high-water marks ([`DdiHandle::stack_high_water`] is always `None`).
 
 mod error;
 #[cfg(all(
@@ -66,6 +68,39 @@ mod runner;
         feature = "esp32s3"
     )
 ))]
+mod session;
+#[cfg(any(
+    test,
+    all(
+        feature = "ota-ddi",
+        any(
+            feature = "esp32c3",
+            feature = "esp32c6",
+            feature = "esp32",
+            feature = "esp32s3"
+        )
+    )
+))]
+mod slot;
+#[cfg(all(
+    feature = "ota-ddi",
+    any(
+        feature = "esp32c3",
+        feature = "esp32c6",
+        feature = "esp32",
+        feature = "esp32s3"
+    )
+))]
+mod tls;
+#[cfg(all(
+    feature = "ota-ddi",
+    any(
+        feature = "esp32c3",
+        feature = "esp32c6",
+        feature = "esp32",
+        feature = "esp32s3"
+    )
+))]
 mod transport;
 
 pub use juggler::ota::ddi::wire::{
@@ -78,6 +113,9 @@ pub use juggler::ota::ddi::{
     WALL_CLOCK_FLOOR_SECS,
 };
 pub use juggler::ota::ddi::{
+    tls_clock_gate, TransportSecurity, TrustAnchor, TrustAnchorError, MAX_TRUST_ANCHOR_BYTES,
+};
+pub use juggler::ota::ddi::{
     BodyFailure, CheckedUrl, DdiEndpoint, DdiResponse, DdiToken, DdiTokenError, RequestOutcome,
     RetryAfter, UrlRefusal, MAX_REQUEST_BYTES,
 };
@@ -85,6 +123,8 @@ pub use juggler::ota::health::HealthConfig;
 pub use juggler::ota::{DeadlineAction, HealthVerdict};
 
 pub use crate::ota::flags::OtaFlags;
+#[cfg(feature = "ota-ddi")]
+pub use crate::tls::set_wall_clock;
 pub use error::DdiRuntimeError;
 pub use nudge::DdiNudge;
 
@@ -134,6 +174,26 @@ pub use runner::DdiRunner;
         feature = "esp32s3"
     )
 ))]
+pub use session::{tls_acceptance_probe, TlsAcceptanceOutcome, TlsAcceptanceReport};
+#[cfg(all(
+    feature = "ota-ddi",
+    any(
+        feature = "esp32c3",
+        feature = "esp32c6",
+        feature = "esp32",
+        feature = "esp32s3"
+    )
+))]
+pub use tls::{tls_link_probe, TlsLinkReport};
+#[cfg(all(
+    feature = "ota-ddi",
+    any(
+        feature = "esp32c3",
+        feature = "esp32c6",
+        feature = "esp32",
+        feature = "esp32s3"
+    )
+))]
 pub use transport::DdiTransport;
 
 // Parity guard: every public name of the ESP-IDF tier's `ota::ddi` module resolves here. The names
@@ -153,6 +213,13 @@ mod parity_guard {
             RetryAfter, UrlRefusal, DDI_MIN_STACK_BYTES, DEFAULT_DEADLINE, DEFAULT_TIMEOUT,
             MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, WALL_CLOCK_FLOOR_SECS,
         };
+        use super::{
+            tls_clock_gate, TransportSecurity, TrustAnchor, TrustAnchorError,
+            MAX_TRUST_ANCHOR_BYTES,
+        };
+        let _: fn(DdiTransportConfig, TrustAnchor) -> DdiTransportConfig =
+            DdiTransportConfig::with_trust_anchor;
+        assert_eq!(tls_clock_gate(None), Err(DdiTransportError::ClockNotSet));
         let same = |_: juggler::ota::ddi::DdiTransportError| {};
         same(DdiTransportError::Timeout);
         assert_eq!(

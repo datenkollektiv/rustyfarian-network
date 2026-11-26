@@ -105,6 +105,19 @@ Seen 2026-11-04 for `xtensa-esp32-espidf` / `xtensa-esp32s3-espidf` at opt-level
 The error names no function; an LLVM machine-IR dump found it.
 Fix: bundle the arguments into a struct; run `just build-xtensa-idf-mqtt` after widening a tier signature.
 
+**`mbedtls-rs-sys` needs a clang with the target's back end for every bare-metal target, RISC-V included, as soon as the feature set differs from its prebuilt libraries.**
+`hook-wall-clock` without `tls-debug` forces the source build; Apple clang then fails in CMake with `No available targets are compatible with triple "riscv32-unknown-unknown"`, and the `espup` toolchain ships only `libclang`, no `clang` binary.
+One esp-clang (`esp-21.1.3_20260408`, the one ESP-IDF v6.1 installs under `~/.espressif/tools/esp-clang/`) builds C3, C6 and S3 in about 10 s each, so neither `use-gcc` nor ninja is needed (`make` works, CMake 3.19 or newer).
+Fix: `just setup clang`; the hal ota-ddi recipes take `CLANG_PATH` from `scripts/esp-clang.sh path`, and `CLANG_PATH` is never exported globally because bindgen in the ESP-IDF builds reads it too.
+
+**`mbedtls-rs` 0.4.0 with `default-features = false` sends no SNI unless `tls-sni` is enabled.**
+0.4.0 split `MBEDTLS_SSL_SERVER_NAME_INDICATION` out of the TLS core set; `ClientSessionConfig::server_name` still verifies the certificate, so only a name-based virtual host notices.
+Fix: keep `tls-sni` next to `hook-wall-clock` in the workspace pin.
+
+**A job-level `env:` in a GitHub workflow cannot read the `runner` context.**
+`ESP_CLANG_INSTALL_DIR: ${{ runner.temp }}/...` makes the whole workflow invalid (`Unknown Variable Access runner`), and a YAML parser does not see it.
+Fix: use a `~` path in the step's `with:`, and run `just act <job>` after every workflow edit.
+
 ---
 
 ## esp-hal Bare-Metal Stack (esp-radio / esp-hal waves)
@@ -181,6 +194,35 @@ Fix: `embassy-executor` + `embassy-time` as workspace-pinned `[dev-dependencies]
 esp-radio's `WIFI_CONNECT_AP_BY_SIGNAL` only applies to all-channel scans; the `[wifi] link up` line shows bssid and rssi.
 
 **esp-radio 1.0.0-beta.1 hard-codes country CN, channels 1-13 — see ADR 026.**
+
+**Mbed TLS (`mbedtls-rs`) links into an esp-hal image without a libc shim while `esp-radio` is in the image — see ADR 028 "Link check (2026-11-28)".**
+`calloc`/`free` come from `esp-alloc` `compat`, `snprintf`/`vsnprintf` from `libprintf.a` of `esp-wifi-sys-<chip>`, `puts`/`putchar` from `esp-radio`'s linker `PROVIDE` aliases, `str*`/`mem*` from the ROM scripts of `esp-rom-sys`.
+A `#[no_mangle]` `snprintf` or `puts` of our own silently replaces the one the Wi-Fi blobs call, and a second `calloc` is a duplicate symbol.
+Fix: add no shim, keep `wifi` on next to `ota-ddi`, and check with `just link-tls-hal` plus `llvm-nm` on the ELF.
+
+**An esp-hal `Trng` that is alive when the last `WifiController` is dropped panics the firmware with `TRNG cannot be disabled while it's in use`.**
+`esp-radio` calls `TrngSource::decrease_entropy_source_counter` at Wi-Fi deinit under its own semaphore, and esp-hal asserts there that no `Trng` is alive, so neither a `static` `Trng` nor one held inside a critical section is safe (read from the sources, not run on hardware).
+Fix: hold no `Trng`; read `Rng` and check `TrngSource::is_enabled()` before and after, as `RadioTrng` in `crates/rustyfarian-esp-hal-network/src/tls/instance.rs` does for `mbedtls_rs::Tls::new`.
+A consumer with an infallible RNG contract cannot be told about the loss, so gate its output instead (`EntropyGate` in the same file).
+
+**With the wall clock unset, an esp-hal TLS handshake fails with `MBEDTLS_ERR_X509_FATAL_ERROR` (-0x3000) and no verify flags, not with `EXPIRED` and `NOT_YET_VALID`.**
+Mbed TLS 3.6 `x509_crt_verify_chain` (`library/x509_crt.c`) reads the time once before the chain walk and aborts when the `mbedtls_platform_gmtime_r` hook returns NULL, so the `x509.c` helpers that would set both date flags never run and `verify_result` stays 0xffffffff.
+Fix: read -0x3000 with no verdict as "clock missing", which is fail-closed; seen on the ESP32-C3 in the S1c run, see ADR 028.
+
+**Two TLS sessions at once do not fit a 104 KiB esp-hal DDI heap: on the ESP32-C3 a poll during the TLS artifact download fails with `MBEDTLS_ERR_SSL_ALLOC_FAILED` (-0x7F00).**
+The download session leaves about 24 KB free, and the second session's record buffers do not fit; the DDI runtime backs off and the poll succeeds after the download, so the update still completes.
+On the ESP32-S3 with the same 104 KiB the second session does get allocated, leaves 1,760 B free, stalls into a connect timeout and drops the MQTT session with it; both recover and the update completes.
+The ESP32-C6 (64 KiB reclaimed plus 68 KiB) kept 50 KB free with both sessions open.
+Fixed 2026-11-29 (S4): `TlsSlot` in hal `ota/ddi/slot.rs` allows one TLS session per transport; a request while the download holds it logs `deferred: the download holds the TLS session` and returns `ServerUnreachable` without allocating.
+Old log line of the failure: `DDI TLS not started (setup): session: MbedtlsError(-32512 / 0x7f00)`.
+
+**An `mbedtls-rs` 0.4.0 write whose future is dropped makes the retried bytes go out twice, which a `minimq` `select` triggers.**
+`Session::write` sets `write_in_flight` on `MBEDTLS_ERR_SSL_WANT_WRITE` (`mbedtls-rs` `src/session/asynch.rs`, lines 830-857).
+A dropped future leaves the record in Mbed TLS; the next `write` drains it first (`drain_pending`, lines 869-899) and then encrypts the re-issued bytes as a new record, so the broker receives the same MQTT bytes twice.
+`minimq` drops its `poll()` future when the live loop's `select` picks a publish or a subscription, and it re-issues the cancelled bytes on the next poll.
+Fix, in two layers: the record-fits writer waits for room for a whole record before it hands over a byte, so `poll_write` takes the record in one poll (`asynch.rs` lines 1074-1112), and a latch ends the session when a write was cancelled after Mbed TLS took its bytes (`IoGate` in `crates/rustyfarian-esp-hal-network/src/mqtt/tls.rs`).
+The invariant that makes the first layer work is that each write hands Mbed TLS at most the plaintext that leaves `TLS_RECORD_OVERHEAD` (256 B) free in the TCP send buffer, so the record always fits whole.
+Found by reading the 0.4.0 source, not on hardware; the soak that counts latch teardowns (expected 0) is owed, see [ADR 019](adr/019-esp-hal-async-mqtt-client.md) amendment 2026-11-30.
 
 ---
 

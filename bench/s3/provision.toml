@@ -1,4 +1,4 @@
-# esp-hal provisioning record with extras survives a reboot on the CrowPanel S3 (scenario H1
+# esp-hal provisioning record with extras survives a reboot on the S3 DevKit (scenario H1
 # of docs/runbooks/esp-hal-provisioning-extras-hardware-test.md).
 # The store sits at offset 0x300000, a placeholder inside the factory app partition (see the example), so a
 # pass does not yet prove the real data partition layout.

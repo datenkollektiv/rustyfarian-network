@@ -45,7 +45,10 @@ timeline
               : Upstream asks — esp-radio WifiController stop and start, esp-idf-svc inbound retain and QoS (from tier capability closure)
               : Provisioning tier parity — async wait_committed on IDF, one on_event shape, esp-hal boot helpers load_with_reentry and run_wifi_mqtt_portal (ADR 022)
               : OTA tier parity — URL pull updater dropped on both tiers, DDI is the only download path, one manager name and remaining method differences left (OtaSession, EspHalOtaManager) (ADR 022)
-              : DDI OTA client — hawkBit DDI polling on ESP-IDF first, HTTPS by default, plain HTTP lab opt-in in 0.8.0, MQTT OTA wire removed in the next minor (feature-doc ddi-client-v1)
+              : DDI OTA client — hawkBit DDI polling on both tiers, HTTPS with a compiled-in CA and a clock gate, device code compiled and owed a hardware run, plain HTTP lab opt-in, MQTT OTA wire removed (feature-doc ddi-client-v1)
+              : esp-hal DDI bench rerun — plain-HTTP DDI bench rerun on C3 and C6 (c3/ddi-hal, c6/ddi-hal) on the current transport, owed since the generic socket I/O change (critical-path S7a)
+              : DDI TLS leftovers — mqtts nudge with the compiled-in CA, stack and heap measured on C3 and C6, HTTPS acceptance list on hardware
+              : esp-hal HTTPS release images — SNTP wall clock for the esp-hal examples feeds set_wall_clock with a configurable lab NTP server (critical-path E3a), then https-only hal_c3_ddi_tls, hal_c6_ddi_tls and hal_esp32s3_ddi_tls images without the plain-HTTP lab opt-in (E3), part of the 0.9.0 goal, ADR 028
               : Remote DDI bench checks — replace local-only setup, teardown, host run and probe steps so rustyfarian-bench v0.6.0 accepts c3/ddi-idf, c3/ddi-hal and c6/ddi-idf remotely
               : Ladder closure code leftovers — TxCore Ignored action, hal connect timeout, OtaState next_state deprecation (archived ladder-closure gaps)
 

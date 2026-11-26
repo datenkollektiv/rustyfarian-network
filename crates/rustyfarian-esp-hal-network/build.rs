@@ -1,12 +1,50 @@
 // Build script for `rustyfarian-esp-hal-network`.
 //
-// This crate is bare-metal (`no_std`); the script emits ONLY
-// `cargo:rerun-if-env-changed` triggers and no link arguments, so it runs on
-// the host and never affects the cross-target link. Its sole purpose is to
-// force a rebuild when a `.env` value consumed by an example via `option_env!`
-// changes — without this, editing `.env` leaves a stale example binary (a
-// documented footgun; see `docs/project-lore.md`).
+// This crate is bare-metal (`no_std`); the script emits ONLY rerun triggers
+// and no link arguments, so it runs on the host and never affects the
+// cross-target link. It forces a rebuild when a `.env` value consumed by an
+// example via `option_env!` changes — without this, editing `.env` leaves a
+// stale example binary (a documented footgun; see `docs/project-lore.md`) —
+// and it stages the DDI trust anchor the TLS examples compile in.
+use std::path::PathBuf;
+use std::{env, fs};
+
+/// Copies the one trust anchor of the DDI examples into `OUT_DIR/ddi_ca.pem`, so they can `include_str!` it, as the ESP-IDF tier's build script does.
+///
+/// `DDI_CA_CERT` names the PEM file of the CA certificate (an absolute path, or one relative to the workspace root, where `.env` lives).
+/// Unset, the file is written empty: the lab examples then run without an anchor, and the TLS examples refuse to start.
+fn stage_ddi_trust_anchor() {
+    println!("cargo:rerun-if-env-changed=DDI_CA_CERT");
+    let pem = match env::var_os("DDI_CA_CERT") {
+        Some(path) if !path.is_empty() => {
+            let path = workspace_root().join(path);
+            println!("cargo:rerun-if-changed={}", path.display());
+            fs::read(&path)
+                .unwrap_or_else(|e| panic!("DDI_CA_CERT: cannot read {}: {e}", path.display()))
+        }
+        _ => Vec::new(),
+    };
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    fs::write(out.join("ddi_ca.pem"), pem).expect("OUT_DIR is writable");
+}
+
+/// The workspace root: `CARGO_WORKSPACE_DIR` from `.cargo/config.toml` `[env]`, else two levels above this crate.
+fn workspace_root() -> PathBuf {
+    env::var_os("CARGO_WORKSPACE_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+                .join("../..")
+        })
+}
+
 fn main() {
+    stage_ddi_trust_anchor();
+    // The wall clock and the extra lab-proxy leaves of the TLS acceptance images
+    // (`hal_*_tls_acceptance`, ADR 028).
+    println!("cargo:rerun-if-env-changed=DDI_WALL_CLOCK_SECS");
+    println!("cargo:rerun-if-env-changed=DDI_TLS_PROBE_LEAVES");
     // Wi-Fi credentials used by the connectivity examples.
     println!("cargo:rerun-if-env-changed=WIFI_SSID");
     println!("cargo:rerun-if-env-changed=WIFI_PASS");

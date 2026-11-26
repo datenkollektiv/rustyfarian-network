@@ -6,7 +6,11 @@
 //! acceptance, and in-flight QoS 1 replay does not survive the clean-start reconnect
 //! (minimq resets in-flight state when the broker reports no session).
 
+#[cfg(feature = "mqtt-tls")]
+use core::cell::Cell;
 use core::cell::RefCell;
+#[cfg(feature = "mqtt-tls")]
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Poll;
 
@@ -27,7 +31,7 @@ use juggler::mqtt::{
 };
 use juggler::waker_slots::{poll_ready, ReadyPoll, WakerSlots};
 use minimq::{
-    Buffers, ConfigBuilder, ConnectEvent, Connection, Error as MinimqError, InboundPublish, Op,
+    Buffers, ConfigBuilder, ConnectEvent, Connection, Error as MinimqError, InboundPublish, Io, Op,
     PubError, Publication, ResourceError, Session, SubscriptionOptions, TopicFilter, Will,
 };
 use static_cell::StaticCell;
@@ -39,6 +43,15 @@ use super::{
     DEFAULT_RECONNECT_TIMEOUT_MS, INBOUND_QUEUE_DEPTH, MAX_SUBSCRIPTIONS, MQTT_RX_BUFFER,
     MQTT_TX_BUFFER, PUBLISH_QUEUE_DEPTH, TCP_RX_BUFFER, TCP_TX_BUFFER,
 };
+#[cfg(feature = "mqtt-tls")]
+use super::{
+    tls::{heap_admits, heap_warn_due, MqttTlsStream},
+    tls_server_name, DEFAULT_MQTT_TLS_HEAP_RESERVE,
+};
+#[cfg(feature = "mqtt-tls")]
+use crate::tls::{self as tls_stack, wall_clock_secs, SetupError, TlsUnavailable};
+#[cfg(feature = "mqtt-tls")]
+use juggler::tls::{clock_is_set, ServerName, TrustAnchor};
 
 /// Attempts to publish one queued message before dropping it when the TX arena is full.
 const PUBLISH_ATTEMPTS: usize = 3;
@@ -58,9 +71,13 @@ const CONNECTED_WAITERS: usize = 4;
 /// How often a waiter beyond [`CONNECTED_WAITERS`] re-checks the session.
 const CONNECTED_WAITER_POLL: Duration = Duration::from_millis(500);
 
+/// Set once the `mqtts://` clock-gate WARN has been logged; statics reset on every boot.
+#[cfg(feature = "mqtt-tls")]
+static CLOCK_NOT_SET_WARNED: AtomicBool = AtomicBool::new(false);
+
 type Socket = TcpSocket<'static>;
-type Conn<'a> = Connection<'a, 'static, &'a mut Socket>;
-type TransportError = embassy_net::tcp::Error;
+/// A live `minimq` connection over the transport `IO`: the plain socket, or the TLS stream of `mqtts://`.
+type Conn<'a, IO> = Connection<'a, 'static, IO>;
 /// SUBSCRIBE packets sent and not yet acknowledged; the handle is the `minimq`
 /// operation and the QoS that went out.
 type SubWindow = SubscribeWindow<(Op, QoS), SUBSCRIBE_WINDOW>;
@@ -433,6 +450,9 @@ pub struct MqttBuilder {
     subscriptions: heapless::Vec<(&'static str, QoS), MAX_SUBSCRIPTIONS>,
     startup: Option<StartupMessage>,
     overflow: bool,
+    /// Set only through `with_trust_anchor`; `Some` selects `mqtts://`.
+    #[cfg(feature = "mqtt-tls")]
+    trust_anchor: Option<TrustAnchor>,
 }
 
 impl MqttBuilder {
@@ -443,6 +463,8 @@ impl MqttBuilder {
             subscriptions: heapless::Vec::new(),
             startup: None,
             overflow: false,
+            #[cfg(feature = "mqtt-tls")]
+            trust_anchor: None,
         }
     }
 
@@ -474,11 +496,61 @@ impl MqttBuilder {
         self
     }
 
+    /// Experimental: API may change before 1.0.
+    ///
+    /// Connects `mqtts://` and verifies the broker against `anchor`, the one
+    /// compiled-in CA certificate (ADR 028, D8); the same name and argument as
+    /// on the ESP-IDF tier (ADR 022). Needs the `mqtt-tls` feature.
+    ///
+    /// Without an anchor the session is plain `mqtt://`; with one it is
+    /// `mqtts://` only and never falls back to `mqtt://`. Mbed TLS verifies
+    /// the chain against the anchor alone, requires the certificate, checks it
+    /// against [`MqttConfig`]'s host and takes TLS 1.2 as the floor (TLS 1.3
+    /// when the broker offers it). The port stays the configured one: set the
+    /// broker's TLS port yourself (often 8883).
+    ///
+    /// Every connect attempt waits for the wall clock: until
+    /// `tls::set_wall_clock` set it at or after
+    /// `juggler::tls::WALL_CLOCK_FLOOR_SECS` (2024-01-01) the attempt is
+    /// skipped, one WARN per boot is logged and the session retries after its
+    /// reconnect delay. An attempt is also skipped while the free heap is below
+    /// [`MqttConfig::tls_heap_reserve`]
+    /// ([`DEFAULT_MQTT_TLS_HEAP_RESERVE`](super::DEFAULT_MQTT_TLS_HEAP_RESERVE)
+    /// by default, `0` switches the check off), checked before the TCP connect
+    /// and again right before the session allocates; it reads the free heap
+    /// and reserves nothing, so a later allocation can still fail and end the
+    /// attempt. The TLS handshake gets its own
+    /// [`MqttConfig::connection_timeout_ms`] window, like the DNS lookup, the
+    /// TCP connect and the MQTT CONNECT.
+    ///
+    /// [`build`](Self::build) refuses a host that is not a TLS server name
+    /// with [`MqttError::InvalidServerName`]. A second call replaces the first.
+    #[cfg(feature = "mqtt-tls")]
+    pub fn with_trust_anchor(mut self, anchor: super::TrustAnchor) -> Self {
+        self.trust_anchor = Some(anchor);
+        self
+    }
+
     /// Validates the configuration, claims the static buffers and returns the
     /// handle plus the runner the caller must drive from a task.
     ///
     /// Call at most once per boot; a second call returns [`MqttError::AlreadyBuilt`].
+    /// With a trust anchor (`mqtt-tls`), a host that is not a TLS server name
+    /// returns [`MqttError::InvalidServerName`].
     pub fn build(self, stack: Stack<'static>) -> Result<(MqttHandle, MqttRunner), MqttError> {
+        #[cfg(feature = "mqtt-tls")]
+        let tls = match self.trust_anchor {
+            Some(anchor) => Some(TlsTarget {
+                anchor,
+                name: tls_server_name(self.config.host)?,
+                heap_reserve: self
+                    .config
+                    .tls_heap_reserve
+                    .unwrap_or(DEFAULT_MQTT_TLS_HEAP_RESERVE),
+                heap_warned: Cell::new(None),
+            }),
+            None => None,
+        };
         validate_config(&self.config)?;
         if self.overflow {
             return Err(MqttError::TooManySubscriptions);
@@ -536,6 +608,14 @@ impl MqttBuilder {
             keep_alive,
             self.config.lwt().map_or("none", |l| l.topic())
         );
+        #[cfg(feature = "mqtt-tls")]
+        if let Some(target) = &tls {
+            log::info!(
+                "[mqtt] mqtts:// to {} (TLS heap reserve {} B)",
+                target.name.as_str(),
+                target.heap_reserve
+            );
+        }
 
         let runner = MqttRunner {
             shared,
@@ -543,15 +623,19 @@ impl MqttBuilder {
             gate: NetworkGate::new(),
             socket,
             session,
-            broker,
-            subscriptions: self.subscriptions,
-            startup: self.startup,
-            connection_timeout: Duration::from_millis(
-                self.config
-                    .connection_timeout_ms
-                    .unwrap_or(DEFAULT_CONNECTION_TIMEOUT_MS),
-            ),
-            stall: Duration::from_millis(stall_timeout_ms(keep_alive)),
+            config: ServeConfig {
+                broker,
+                subscriptions: self.subscriptions,
+                startup: self.startup,
+                connection_timeout: Duration::from_millis(
+                    self.config
+                        .connection_timeout_ms
+                        .unwrap_or(DEFAULT_CONNECTION_TIMEOUT_MS),
+                ),
+                stall: Duration::from_millis(stall_timeout_ms(keep_alive)),
+                #[cfg(feature = "mqtt-tls")]
+                tls,
+            },
         };
         Ok((MqttHandle { shared }, runner))
     }
@@ -598,11 +682,34 @@ pub struct MqttRunner {
     gate: NetworkGate,
     socket: Socket,
     session: Session<'static>,
+    config: ServeConfig,
+}
+
+/// What every connection of the runner needs besides the session, the socket and
+/// the shared state; [`serve`] borrows it, so a new setting adds no argument (the
+/// Xtensa LLVM backend has crashed on functions with many arguments).
+struct ServeConfig {
     broker: BrokerAddr,
     subscriptions: heapless::Vec<(&'static str, QoS), MAX_SUBSCRIPTIONS>,
     startup: Option<StartupMessage>,
     connection_timeout: Duration,
     stall: Duration,
+    /// `Some` for `mqtts://`: every connection then runs over a TLS session.
+    #[cfg(feature = "mqtt-tls")]
+    tls: Option<TlsTarget>,
+}
+
+/// The broker an `mqtts://` connection verifies, and the heap its TLS session needs.
+#[cfg(feature = "mqtt-tls")]
+struct TlsTarget {
+    /// The one CA the broker certificate must chain to.
+    anchor: TrustAnchor,
+    /// The broker host as TLS server name: the certificate is checked against it and it goes out as SNI.
+    name: ServerName,
+    /// Free heap an attempt needs before it starts its session; 0 switches the check off.
+    heap_reserve: usize,
+    /// When a heap refusal was last logged, in milliseconds since boot.
+    heap_warned: Cell<Option<u64>>,
 }
 
 impl MqttRunner {
@@ -621,8 +728,14 @@ impl MqttRunner {
                     let edge = self.next_gate_edge().await;
                     self.feed_edge(edge)
                 }
+                // An `mqtts://` attempt the clock gate refuses counts as failed, so
+                // the machine paces the retry.
+                #[cfg(feature = "mqtt-tls")]
+                SessionAction::Connect if !self.clock_gate_open() => {
+                    self.shared.poll(SessionInput::Disconnected)
+                }
                 SessionAction::Connect => {
-                    match self.broker {
+                    match self.config.broker {
                         BrokerAddr::Literal(endpoint) => log::info!(
                             "{}",
                             Connecting {
@@ -640,11 +753,7 @@ impl MqttRunner {
                             &mut self.socket,
                             self.shared,
                             &self.stack,
-                            self.broker,
-                            &self.subscriptions,
-                            self.startup,
-                            self.connection_timeout,
-                            self.stall,
+                            &self.config,
                         ),
                         next_gate_edge(&mut self.gate, &self.stack),
                     )
@@ -708,6 +817,27 @@ impl MqttRunner {
         }
     }
 
+    /// The wall-clock gate of an `mqtts://` attempt (`juggler::tls::clock_is_set`):
+    /// closed until the clock is set, with one WARN per boot; plain `mqtt://`
+    /// always passes.
+    ///
+    /// Load and store, not `swap`: the ESP32-C3 has no atomic read-modify-write,
+    /// and the runner is the only writer.
+    #[cfg(feature = "mqtt-tls")]
+    fn clock_gate_open(&self) -> bool {
+        if self.config.tls.is_none() {
+            return true;
+        }
+        let open = wall_clock_secs().is_some_and(clock_is_set);
+        if !open && !CLOCK_NOT_SET_WARNED.load(Ordering::Relaxed) {
+            CLOCK_NOT_SET_WARNED.store(true, Ordering::Relaxed);
+            log::warn!(
+                "[mqtt] mqtts:// attempt skipped: the wall clock is not set; retrying until it is (logged once per boot)"
+            );
+        }
+        open
+    }
+
     /// Recovers from a runner/machine disagreement: closes the socket and reports
     /// `Disconnected`. A second disagreement waits for the next network edge
     /// instead of looping, so it can never spin.
@@ -751,28 +881,24 @@ enum BrokerAddr {
     Name { host: &'static str, port: u16 },
 }
 
-/// One connection lifetime: DNS lookup (names only), TCP connect, MQTT handshake, startup work, then the
-/// poll/publish loop until the session drops. Returns the reason it ended.
+/// One connection lifetime: DNS lookup (names only), TCP connect, then
+/// [`run_connection`] over the socket until the session drops. Returns the reason it ended.
 ///
-/// Every session await is bounded by a stall deadline, re-armed before each
-/// `poll`/`publish` of the session loop (the post-connect subscribes and the startup
-/// message share one); it is the only way out of a `flush()` whose RST has no route
-/// (see `stall_timeout_ms`). `minimq` documents `poll()` and QoS 1 `publish()`
-/// as cancel-safe, and `Session::connect` resets the outbound state regardless of how
-/// the previous connection ended.
-#[allow(clippy::too_many_arguments)]
+/// With a TLS target (`mqtts://`) the order is: DNS lookup, heap check, TCP connect,
+/// clock check, Mbed TLS instance, heap check again, session, one bounded handshake,
+/// then [`run_connection`] over the TLS stream.
+/// Each wait (DNS lookup, TCP connect, handshake, MQTT CONNECT) gets its own
+/// connection timeout; there is no total budget across them. The stream is dropped when this returns,
+/// before the runner aborts the socket.
 async fn serve(
     session: &mut Session<'static>,
     socket: &mut Socket,
     shared: &'static Shared,
     stack: &Stack<'static>,
-    broker: BrokerAddr,
-    subscriptions: &[(&'static str, QoS)],
-    startup: Option<StartupMessage>,
-    connection_timeout: Duration,
-    stall: Duration,
+    config: &ServeConfig,
 ) -> &'static str {
-    let broker = match broker {
+    let connection_timeout = config.connection_timeout;
+    let broker = match config.broker {
         BrokerAddr::Literal(endpoint) => endpoint,
         BrokerAddr::Name { host, port } => {
             match with_timeout(connection_timeout, stack.dns_query(host, DnsQueryType::A)).await {
@@ -789,6 +915,13 @@ async fn serve(
         }
     };
 
+    #[cfg(feature = "mqtt-tls")]
+    if let Some(target) = &config.tls {
+        if !tls_heap_admits(target) {
+            return "tls heap below reserve";
+        }
+    }
+
     match with_timeout(connection_timeout, socket.connect(broker)).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
@@ -798,14 +931,161 @@ async fn serve(
         Err(_) => return "tcp connect timed out",
     }
 
-    let mut conn: Conn<'_> = match with_timeout(connection_timeout, session.connect(socket)).await {
-        Ok(Ok(conn)) => conn,
-        Ok(Err(e)) => {
-            log::warn!("[mqtt] CONNECT rejected: {:?}", e);
-            return "mqtt connect failed";
+    #[cfg(feature = "mqtt-tls")]
+    if let Some(target) = &config.tls {
+        return serve_tls(session, socket, shared, config, target).await;
+    }
+    run_connection(session, socket, shared, config).await
+}
+
+/// Whether the heap admits the TLS session of one `mqtts://` attempt; a refusal is
+/// logged, at most once per minute.
+#[cfg(feature = "mqtt-tls")]
+fn tls_heap_admits(target: &TlsTarget) -> bool {
+    let free = esp_alloc::HEAP.free();
+    if heap_admits(free, target.heap_reserve) {
+        return true;
+    }
+    let now = Instant::now().as_millis();
+    if heap_warn_due(target.heap_warned.get(), now) {
+        target.heap_warned.set(Some(now));
+        log::warn!(
+            "[mqtt] mqtts:// attempt skipped: free heap {} B is below the TLS reserve of {} B; retrying",
+            free,
+            target.heap_reserve
+        );
+    }
+    false
+}
+
+/// The TLS part of one `mqtts://` connection on the connected `socket`: the clock
+/// check, the heap check right before the session allocates, the session, one
+/// handshake bounded by its own connection timeout, then
+/// [`run_connection`] over the TLS stream. Returns the reason it ended.
+///
+/// No MQTT byte is written before the handshake verified the broker; a failure is
+/// logged with the Mbed TLS verify result, the wall clock and the entropy latch.
+#[cfg(feature = "mqtt-tls")]
+async fn serve_tls(
+    session: &mut Session<'static>,
+    socket: &mut Socket,
+    shared: &'static Shared,
+    config: &ServeConfig,
+    target: &TlsTarget,
+) -> &'static str {
+    let host = target.name.as_str();
+    // The TCP connect is one more wait during which the app can replace the clock.
+    if !wall_clock_secs().is_some_and(clock_is_set) {
+        log::error!(
+            "[mqtt] TLS connect to {} refused: the wall clock is not set any more",
+            host
+        );
+        return "tls clock not set";
+    }
+    let instance = match tls_stack::reference() {
+        Ok(instance) => instance,
+        Err(TlsUnavailable::NoEntropy) => {
+            log::error!(
+                "[mqtt] TLS not started: the radio is off, or the entropy source was lost earlier"
+            );
+            return "tls not started";
         }
-        Err(_) => return "mqtt connect timed out",
+        Err(TlsUnavailable::InstanceTaken) => {
+            log::error!("[mqtt] TLS not started: the app created the one Mbed TLS instance itself");
+            return "tls not started";
+        }
     };
+    // Checked again here: the TCP connect is a wait during which a DDI session can take the heap.
+    if !tls_heap_admits(target) {
+        return "tls heap below reserve";
+    }
+    let tls_session =
+        match tls_stack::client_session(instance, socket, &target.anchor, &target.name) {
+            Ok(tls_session) => tls_session,
+            Err(e) => {
+                log::error!("[mqtt] TLS not started (setup): {}", e);
+                return match e {
+                    SetupError::TrustAnchor(_) => "tls not started",
+                    SetupError::Session(_) => "tls session alloc failed",
+                };
+            }
+        };
+    let mut stream = MqttTlsStream::new(tls_session);
+    match with_timeout(config.connection_timeout, stream.handshake()).await {
+        Ok(Ok(())) => {
+            log::info!(
+                "[mqtt] TLS handshake with {} done ({:?})",
+                host,
+                stream.tls_version()
+            );
+        }
+        Ok(Err(error)) => {
+            // Read before any other session call, so it is the result of this handshake.
+            let verify = stream.verify_result();
+            log::error!(
+                "[mqtt] TLS handshake with {} failed: {}, verify result {}, wall clock {:?}",
+                host,
+                error,
+                verify,
+                wall_clock_secs()
+            );
+            note_entropy_loss();
+            return "tls handshake failed";
+        }
+        Err(_) => {
+            log::error!(
+                "[mqtt] TLS handshake with {} timed out after {} ms",
+                host,
+                config.connection_timeout.as_millis()
+            );
+            note_entropy_loss();
+            return "tls handshake timed out";
+        }
+    }
+    let reason = run_connection(session, &mut stream, shared, config).await;
+    note_entropy_loss();
+    reason
+}
+
+/// Logs one ERROR when the entropy source was lost: the gate then refused the I/O of
+/// the session, and the error it reported does not say so.
+#[cfg(feature = "mqtt-tls")]
+fn note_entropy_loss() {
+    if tls_stack::entropy_lost() {
+        log::error!(
+            "[mqtt] TLS: the entropy source (the radio) was lost; every TLS connect is refused until the reset"
+        );
+    }
+}
+
+/// The MQTT part of one connection over a connected transport: MQTT handshake,
+/// startup work, then the poll/publish loop until the session drops. Returns the
+/// reason it ended.
+///
+/// Every session await is bounded by a stall deadline, re-armed before each
+/// `poll`/`publish` of the session loop (the post-connect subscribes and the startup
+/// message share one); it is the only way out of a `flush()` whose RST has no route
+/// (see `stall_timeout_ms`). `minimq` documents `poll()` and QoS 1 `publish()`
+/// as cancel-safe, and `Session::connect` resets the outbound state regardless of how
+/// the previous connection ended.
+async fn run_connection<IO: Io>(
+    session: &mut Session<'static>,
+    io: IO,
+    shared: &'static Shared,
+    config: &ServeConfig,
+) -> &'static str {
+    let subscriptions = config.subscriptions.as_slice();
+    let startup = config.startup;
+    let stall = config.stall;
+    let mut conn: Conn<'_, IO> =
+        match with_timeout(config.connection_timeout, session.connect(io)).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(e)) => {
+                log::warn!("[mqtt] CONNECT rejected: {:?}", e);
+                return "mqtt connect failed";
+            }
+            Err(_) => return "mqtt connect timed out",
+        };
 
     let mut deadline = Instant::now() + stall;
     let event = conn.connect_event();
@@ -981,8 +1261,8 @@ fn outcome(result: Result<(), &'static str>, failure: &mut Option<&'static str>)
 
 /// Sends the SUBSCRIBE of plan entry `index`: a builder topic below the builder count,
 /// otherwise the runtime entry at `index - fixed`; a runtime entry that is gone is done.
-async fn subscribe_entry(
-    conn: &mut Conn<'_>,
+async fn subscribe_entry<IO: Io>(
+    conn: &mut Conn<'_, IO>,
     shared: &Shared,
     window: &mut SubWindow,
     subscriptions: &[(&'static str, QoS)],
@@ -1018,8 +1298,8 @@ async fn subscribe_entry(
 /// Sends every runtime subscription the session still owes, paced by the SUBACKs.
 ///
 /// An entry stays pending until its SUBACK arrived, so a failed session sends it again.
-async fn send_pending_subscriptions(
-    conn: &mut Conn<'_>,
+async fn send_pending_subscriptions<IO: Io>(
+    conn: &mut Conn<'_, IO>,
     shared: &Shared,
     stall: Duration,
 ) -> Result<(), &'static str> {
@@ -1063,8 +1343,8 @@ async fn send_pending_subscriptions(
 /// While the window is full, or `minimq` reports no room, the connection is driven
 /// and inbound publishes keep flowing to the receive channel.
 #[allow(clippy::too_many_arguments)]
-async fn subscribe_paced(
-    conn: &mut Conn<'_>,
+async fn subscribe_paced<IO: Io>(
+    conn: &mut Conn<'_, IO>,
     shared: &Shared,
     window: &mut SubWindow,
     runtime_base: usize,
@@ -1091,8 +1371,8 @@ async fn subscribe_paced(
 }
 
 /// Drives the connection until every sent SUBSCRIBE is acknowledged.
-async fn drain_subscriptions(
-    conn: &mut Conn<'_>,
+async fn drain_subscriptions<IO: Io>(
+    conn: &mut Conn<'_, IO>,
     shared: &Shared,
     window: &mut SubWindow,
     runtime_base: usize,
@@ -1108,8 +1388,8 @@ async fn drain_subscriptions(
 ///
 /// A refused subscription surfaces as the session error of `poll()`, which ends the
 /// session like a failed send. Inbound publishes that arrive meanwhile are forwarded.
-async fn subscription_progress(
-    conn: &mut Conn<'_>,
+async fn subscription_progress<IO: Io>(
+    conn: &mut Conn<'_, IO>,
     shared: &Shared,
     window: &mut SubWindow,
     runtime_base: usize,
@@ -1155,8 +1435,8 @@ async fn subscription_progress(
 /// which then occupies one of its in-flight slots until the broker answers. The caller
 /// tracks the handle in a [`SubWindow`] and drives the connection until it completes;
 /// a refusal shows up there as a session error.
-async fn subscribe_filter(
-    conn: &mut Conn<'_>,
+async fn subscribe_filter<IO: Io>(
+    conn: &mut Conn<'_, IO>,
     topic: &str,
     qos: QoS,
     deadline: Instant,
@@ -1183,8 +1463,8 @@ async fn subscribe_filter(
 ///
 /// `Ok(())` also covers a dropped message (counted); `Err` means the session is dead
 /// or the transport stalled past `deadline`.
-async fn publish_queued(
-    conn: &mut Conn<'_>,
+async fn publish_queued<IO: Io>(
+    conn: &mut Conn<'_, IO>,
     shared: &Shared,
     request: &PublishRequest,
     deadline: Instant,
@@ -1280,9 +1560,4 @@ fn from_minimq_qos(qos: minimq::QoS) -> QoS {
         minimq::QoS::AtLeastOnce => QoS::AtLeastOnce,
         minimq::QoS::ExactlyOnce => QoS::ExactlyOnce,
     }
-}
-
-#[allow(dead_code)]
-fn _transport_error_is_debug(e: TransportError) -> impl core::fmt::Debug {
-    e
 }

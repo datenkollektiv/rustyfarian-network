@@ -18,6 +18,9 @@ default = []
 
 # Domain features — each gates exactly one src/ subdirectory
 wifi = []
+# `tls::ServerName` and `alloc` for a TLS session without OTA (the esp-hal `mqtts://` session, ADR 028, D8);
+# the rest of `tls` is always compiled.
+tls = []
 mqtt = []
 # `sx126x` + `embedded-hal`: the shared SX1262 bring-up (`lora::sx1262`, ADR 023 rung 1).
 lora = ["dep:heapless", "dep:nb", "dep:lorawan-device", "dep:sx126x", "dep:embedded-hal"]
@@ -29,7 +32,7 @@ ota = ["dep:heapless", "dep:sha2"]
 # (`ota::ddi::wire`): poll, deployment and cancel documents, the feedback encoder and the profile codes.
 # Needs alloc; the base `ota` feature stays alloc-free. Enables the serde impls of the reason codes (`ota::wire`).
 # `zeroize` scrubs the target token (`ota::ddi::DdiToken`) on drop.
-ota-ddi = ["ota", "dep:serde", "dep:serde_json", "dep:zeroize"]
+ota-ddi = ["ota", "tls", "dep:serde", "dep:serde_json", "dep:zeroize"]
 # The NOR-flash backend of the OTA record store (`ota::persist::FlashKv`): an append-only,
 # CRC-checked snapshot log over `embedded-storage`, for a platform without NVS (the esp-hal tier).
 # no_std, no alloc.

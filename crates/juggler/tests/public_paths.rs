@@ -725,6 +725,7 @@ fn ota_public_paths() {
     let _: OtaError = OtaError::SizeMismatch;
     let _: OtaError = OtaError::TargetMismatch;
     let _: OtaError = OtaError::FlashBusy;
+    let _: OtaError = OtaError::ClockNotSet;
 
     // OtaState linear progression.
     let s = OtaState::Idle;

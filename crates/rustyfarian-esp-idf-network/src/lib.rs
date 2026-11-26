@@ -31,6 +31,11 @@
 //!   entries in `Cargo.toml`). You may depend on `features = ["mqtt"]` alone if you
 //!   provide your own transport layer.
 //!
+//! - **`mqtt-tls`** — `mqtts://` for the MQTT client, implies `mqtt` (experimental).
+//!   `mqtt::MqttBuilder::with_trust_anchor` takes the one compiled-in CA (`mqtt::TrustAnchor`, the type the DDI transport takes);
+//!   the session is then `mqtts://` only, verifies the broker's host name and waits for the wall clock before every connect.
+//!   The image must be built with `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`, or `build` refuses the anchor.
+//!
 //! - **`lora`** — SX1262 radio driver and LoRaWAN Class A adapter. Implements
 //!   [`lora::sx1262_driver::EspIdfLoraRadio`] for use with `lorawan-device 0.12`.
 //!   Provides full initialization, RX/TX, and LoRaWAN protocol bindings.
@@ -47,9 +52,11 @@
 //!
 //! - **`ota-ddi`** — the credential-bound DDI transport and the DDI OTA runtime (ADR 027, experimental), implies `ota`.
 //!   Provides `ota::ddi::DdiTransport` (one blocking method per DDI endpoint), `ota::ddi::DdiRuntime` and `ota::ddi::DdiHandle` (the `ota-worker` thread and the health hook) and `ota::ddi::DdiNudge` (the MQTT nudge hook; the `mqtt` feature is not required).
-//!   Until TLS lands it accepts only an `http://` base URL, and only with `ota-ddi-insecure-http`.
+//!   HTTPS is the default transport: an `https://` base URL is verified against one compiled-in trust anchor (`ota::ddi::TrustAnchor`), with host name verification, TLS 1.2 or later and a wall-clock gate before every connect.
+//!   The image must be built with `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`, or `https://` is refused.
 //!
 //! - **`ota-ddi-insecure-http`** — lab opt-in for an `http://` DDI base URL, implies `ota-ddi`; release images leave it out.
+//!   An `https://` base URL never falls back to plain HTTP, with or without it.
 //!
 //! - **`provisioning`** — SoftAP captive-portal provisioning for Wi-Fi and
 //!   LoRaWAN credentials. Requires `wifi` feature (SoftAP setup). Provides
@@ -93,6 +100,10 @@ pub mod espnow;
 /// OTA firmware update driver.
 #[cfg(feature = "ota")]
 pub mod ota;
+
+// The TLS rules the DDI transport and the `mqtts://` session share.
+#[cfg(any(feature = "ota-ddi", feature = "mqtt"))]
+mod tls;
 
 /// SoftAP captive-portal provisioning driver.
 #[cfg(all(feature = "provisioning", esp_idf_esp_wifi_softap_support))]

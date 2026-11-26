@@ -96,7 +96,13 @@ ADR 023 decision 10 applies: each method is one endpoint with no decisions.
 - TLS connects are refused until the wall clock reaches a build-time floor, with a distinct fail-closed error.
 - The app starts SNTP.
 - That clock error has no wire code of its own; its name is the library's choice when S2 lands (feature doc, profile 0.4.0 §1, §4).
+- 2026-11-26: the names are `DdiTransportError::ClockNotSet` and `OtaError::ClockNotSet` (`clock_not_set`), and the rule is `juggler::ota::ddi::tls_clock_gate`.
 - TLS lands in 0.8.0 or in the next minor release.
+- 2026-11-26: the ESP-IDF transport serves HTTPS with the compiled-in `TrustAnchor` and needs `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`; as of 2026-11-27 its device code compiles (`idf_c3_ddi_tls` builds, `idf_c6_ddi_tls` not built) and it has not run on hardware.
+- 2026-11-26: the esp-hal transport keeps refusing `https://` with `TlsUnavailable`; its stack is chosen in [ADR 028](028-esp-hal-ddi-tls-stack.md) (`mbedtls-rs`) and is not implemented.
+- 2026-11-28: 0.8.0 shipped with plain HTTP only, and TLS lands in 0.9.0 on both tiers.
+- 2026-11-28: the `mqtts://` nudge with the compiled-in CA also ships in 0.9.0 on both tiers, and the earlier sentence that TLS lands in 0.8.0 or in the next minor release is superseded.
+- 2026-11-26: the anchor is one CA certificate; the pinned-server-key form is not offered.
 - Until TLS lands, the DDI client ships only under the plain-HTTP lab opt-in and is not documented as ready outside a lab.
 - Release images keep `CONFIG_LOG_MAXIMUM_LEVEL` at INFO or below and leave `CONFIG_MBEDTLS_DEBUG` off.
 - ESP-IDF v6.1 `esp_http_client` prints the whole request header block, `Authorization` included, at DEBUG.
@@ -163,6 +169,7 @@ The ADR 011 reasons for keeping the MQTT wire's HTTP internal and plain still ho
 - [ADR 018 — OTA Consumer Runtime in the Library](018-ota-consumer-runtime-in-library.md)
 - [ADR 022 — Tier Parity, One Async API](022-tier-parity-one-async-api.md)
 - [ADR 023 — Shared Tier Logic Follows a Three-Rung Ladder](023-shared-logic-ladder.md)
+- [ADR 028 — esp-hal DDI TLS Stack](028-esp-hal-ddi-tls-stack.md)
 - [Feature: DDI OTA client v1](../features/ddi-client-v1.md)
 - `crates/juggler/src/ota/ddi/wire/mod.rs` (the DDI codec and its size limits)
 - `crates/rustyfarian-esp-idf-network/src/ota/downloader.rs` (`FirmwareDownloader`, `create_http_connection`, removed 2026-11-24)

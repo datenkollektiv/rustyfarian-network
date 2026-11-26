@@ -15,6 +15,8 @@ use embassy_net::IpEndpoint;
 #[cfg(feature = "ota-ddi")]
 use embassy_time::{with_timeout, Duration, Instant};
 #[cfg(feature = "ota-ddi")]
+use embedded_io_async::{Read, Write};
+#[cfg(feature = "ota-ddi")]
 use embedded_storage::nor_flash::NorFlash;
 use esp_bootloader_esp_idf::partitions::{
     read_partition_table, AppPartitionSubType, DataPartitionSubType, FlashRegion, PartitionType,
@@ -126,6 +128,38 @@ pub(crate) struct DdiFetch<'a> {
     pub(crate) gate: DdiGate,
     /// Filled with the `Retry-After` of a non-200 answer, for the retry policy.
     pub(crate) retry_after: &'a mut Option<RetryAfter>,
+    /// The time the caller waited before the call (its socket buffers, its TLS session), counted as elapsed download time for this call only.
+    pub(crate) spent: CoreDuration,
+}
+
+/// The connection of one artifact download: a byte stream that is connected to the server inside the download and aborted when the download fails.
+///
+/// The download reads and writes through `embedded-io-async` only, so the TCP socket of a plain-HTTP download and a TLS session over one (ADR 028, `ddi/session.rs`) run the same code.
+#[cfg(feature = "ota-ddi")]
+pub(crate) trait DdiConnection: Read + Write {
+    /// Why a connect failed; only logged.
+    type ConnectError: core::fmt::Debug;
+
+    /// Connects to `endpoint`; the caller bounds the wait.
+    async fn connect(&mut self, endpoint: IpEndpoint) -> Result<(), Self::ConnectError>;
+
+    /// Aborts the connection, so a server that is still sending stops, and waits for the abort to leave; the caller bounds the wait.
+    async fn abort(&mut self);
+}
+
+/// The plain-HTTP connection: the socket itself, aborted with a TCP RST.
+#[cfg(feature = "ota-ddi")]
+impl DdiConnection for TcpSocket<'_> {
+    type ConnectError = embassy_net::tcp::ConnectError;
+
+    async fn connect(&mut self, endpoint: IpEndpoint) -> Result<(), Self::ConnectError> {
+        TcpSocket::connect(self, endpoint).await
+    }
+
+    async fn abort(&mut self) {
+        TcpSocket::abort(self);
+        let _ = TcpSocket::flush(self).await;
+    }
 }
 
 /// Number of OTA app slots in the partition table.
@@ -354,11 +388,11 @@ struct Run<'r, E: Fn() -> CoreDuration> {
 /// timeout, remaining deadline)`; a timed-out wait is `DownloadTimeout`, a socket read error is
 /// `ServerUnreachable`.
 #[cfg(feature = "ota-ddi")]
-async fn stream_body<E: Fn() -> CoreDuration>(
+async fn stream_body<E: Fn() -> CoreDuration, S: Read>(
     run: &mut Run<'_, E>,
     sink: &mut Sink<'_, '_, '_>,
     aligner: &mut ChunkAligner,
-    socket: &mut TcpSocket<'_>,
+    socket: &mut S,
 ) -> Result<ActivationPermit, OtaError> {
     let mut verifier = StreamingVerifier::new();
     // Word-aligned so `write_nor` writes from this buffer directly; a
@@ -560,9 +594,9 @@ fn resolve_target(flash: &mut FlashStorage<'_>) -> Result<Target, OtaError> {
 ///
 /// Every flash operation borrows the shared flash on its own; no borrow lives across an `.await`.
 #[cfg(feature = "ota-ddi")]
-async fn stream_shared<E: Fn() -> CoreDuration>(
+async fn stream_shared<E: Fn() -> CoreDuration, S: Read>(
     shared: &'static SharedFlash,
-    socket: &mut TcpSocket<'_>,
+    socket: &mut S,
     mut run: Run<'_, E>,
 ) -> Result<(), OtaError> {
     // Held until this function ends, on every path, and by a dropped future: two downloads
@@ -901,6 +935,26 @@ impl<'d> EspHalOtaManager<'d> {
         self
     }
 
+    /// The configured deadline of one download, or `None` without one; the manager keeps it for every later call.
+    #[cfg(feature = "ota-ddi")]
+    pub(crate) fn deadline_total(&self) -> Option<core::time::Duration> {
+        self.deadline.remaining(core::time::Duration::ZERO)
+    }
+
+    /// The error of a DDI download whose deadline ran out after `spent`, before it could start: [`OtaCancel::end_before_start`] on this download's machine.
+    #[cfg(feature = "ota-ddi")]
+    pub(crate) fn end_before_start(
+        &self,
+        gate: DdiGate,
+        expected_sha256: &[u8; 32],
+        cancel: &OtaCancel,
+        spent: core::time::Duration,
+    ) -> OtaError {
+        let per_op = CoreDuration::from_secs(self.config.timeout_secs);
+        let mut machine = gate.machine(self.deadline, per_op, *expected_sha256);
+        cancel.end_before_start(&mut machine, spent)
+    }
+
     /// The DDI artifact fetch behind the DDI transport's `download`: fetches the artifact, verifies its SHA-256 against `expected_sha256`, writes it to the inactive OTA slot and activates that slot for the next boot, with the token sent, the server name resolved, and redirects refused ([`OtaError::Redirect`]).
     ///
     /// The declared `Content-Length` must equal the gate's size ([`OtaError::SizeMismatch`]) and the image header must name its chip ([`OtaError::TargetMismatch`]), both before any flash is touched; a non-200 answer hands its `Retry-After` back.
@@ -915,11 +969,13 @@ impl<'d> EspHalOtaManager<'d> {
     /// After a write error or a read-back mismatch the previous bytes of that sector are written back, the original error is returned as [`OtaError::FlashWriteFailed`], and whether the restore worked is logged.
     ///
     /// [`OtaError::Cancelled`] is returned exactly when an [`OtaCancel::cancel`] was accepted; the boot slot is then unchanged.
-    /// On any error the socket is aborted (a TCP RST), so a server that is still sending the image stops; the call waits up to 500 ms for the RST to leave.
+    /// On any error the connection is aborted (a TCP RST on a socket), so a server that is still sending the image stops; the call waits up to 500 ms for the RST to leave.
+    ///
+    /// `socket` is the unconnected [`DdiConnection`] of this download; every byte goes through its `embedded-io-async` `Read` and `Write`.
     #[cfg(feature = "ota-ddi")]
-    pub(crate) async fn fetch_ddi(
+    pub(crate) async fn fetch_ddi<C: DdiConnection>(
         &mut self,
-        socket: &mut TcpSocket<'_>,
+        socket: &mut C,
         mut fetch: DdiFetch<'_>,
         expected_sha256: &[u8; 32],
         cancel: &OtaCancel,
@@ -927,34 +983,34 @@ impl<'d> EspHalOtaManager<'d> {
         self.run(socket, &mut fetch, expected_sha256, cancel).await
     }
 
-    /// [`stream`](Self::stream), with the socket aborted on error.
+    /// [`stream`](Self::stream), with the connection aborted on error.
     #[cfg(feature = "ota-ddi")]
-    async fn run(
+    async fn run<C: DdiConnection>(
         &mut self,
-        socket: &mut TcpSocket<'_>,
+        socket: &mut C,
         fetch: &mut DdiFetch<'_>,
         expected_sha256: &[u8; 32],
         cancel: &OtaCancel,
     ) -> Result<(), OtaError> {
         let result = self.stream(socket, fetch, expected_sha256, cancel).await;
         if result.is_err() {
-            socket.abort();
-            let _ = with_timeout(ABORT_FLUSH_WAIT, socket.flush()).await;
+            let _ = with_timeout(ABORT_FLUSH_WAIT, socket.abort()).await;
         }
         result
     }
 
     /// The body of [`fetch_ddi`](Self::fetch_ddi), without the socket abort on error.
     #[cfg(feature = "ota-ddi")]
-    async fn stream(
+    async fn stream<C: DdiConnection>(
         &mut self,
-        socket: &mut TcpSocket<'_>,
+        socket: &mut C,
         fetch: &mut DdiFetch<'_>,
         expected_sha256: &[u8; 32],
         cancel: &OtaCancel,
     ) -> Result<(), OtaError> {
         let start = Instant::now();
-        let elapsed = || to_core(start.elapsed());
+        let spent = fetch.spent;
+        let elapsed = || spent + to_core(start.elapsed());
         let per_op = CoreDuration::from_secs(self.config.timeout_secs);
         // The machine comes from the DDI gates, so the size and chip checks are never off.
         let mut machine = fetch.gate.machine(self.deadline, per_op, *expected_sha256);
@@ -1128,9 +1184,9 @@ impl<'d> EspHalOtaManager<'d> {
     ///
     /// All of it shares `budget`; the URL and the token are never logged.
     #[cfg(feature = "ota-ddi")]
-    async fn connect_ddi(
+    async fn connect_ddi<C: DdiConnection>(
         &mut self,
-        socket: &mut TcpSocket<'_>,
+        socket: &mut C,
         fetch: &mut DdiFetch<'_>,
         budget: CoreDuration,
     ) -> DownloadInput {

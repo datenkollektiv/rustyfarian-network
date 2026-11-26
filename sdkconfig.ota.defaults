@@ -9,3 +9,16 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
 CONFIG_PARTITION_TABLE_CUSTOM=y
+
+# DDI over HTTPS (ADR 027): mbedTLS ignores certificate validity dates without this option, and it is
+# off by default in ESP-IDF. The DDI transport refuses `https://` in an image built without it.
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+
+# Release-image settings of the fleet DDI profile §2, stated so an overlay cannot change them unnoticed:
+# no mbedTLS debug output, no insecure esp-tls options, no core dump on UART, no panic GDB stub.
+# CONFIG_LOG_MAXIMUM_LEVEL stays at its default (the default log level, INFO): esp_http_client prints
+# the Authorization header at DEBUG.
+CONFIG_MBEDTLS_DEBUG=n
+CONFIG_ESP_TLS_INSECURE=n
+CONFIG_ESP_COREDUMP_ENABLE_TO_UART=n
+CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=n

@@ -1,7 +1,7 @@
 //! The settings the ESP-IDF DDI runtime is built from: stack sizes, timings and the identity of the firmware, validated before any thread starts.
 //!
 //! The server, the controller id and the token belong to the tier's transport configuration, and the restart callback is the tier's.
-//! The wall-clock rule of the runtime ([`WALL_CLOCK_FLOOR_SECS`], [`clock_is_set`]) lives here so the host tests pin it.
+//! The wall-clock rule of the runtime ([`WALL_CLOCK_FLOOR_SECS`](crate::tls::WALL_CLOCK_FLOOR_SECS), [`clock_is_set`](crate::tls::clock_is_set)) lives in [`crate::tls`], shared with the `mqtts://` session.
 
 use alloc::format;
 use alloc::string::String;
@@ -19,28 +19,6 @@ use crate::ota::Version;
 ///
 /// It covers the 4 KiB download buffer, the HTTP client, SHA-256 and logging frames.
 pub const DDI_MIN_STACK_BYTES: usize = 12288;
-
-/// Experimental: API may change before 1.0.
-///
-/// Seconds since the Unix epoch of 2024-01-01T00:00:00Z; a wall clock at or after it counts as set.
-///
-/// ESP-IDF boots at 1970 until SNTP sets the clock, so any reading below this floor is not a date.
-/// The TLS clock gate (S2) replaces this rule.
-pub const WALL_CLOCK_FLOOR_SECS: u64 = 1_704_067_200;
-
-/// Experimental: API may change before 1.0.
-///
-/// Whether a wall clock reading counts as set: at or after [`WALL_CLOCK_FLOOR_SECS`].
-///
-/// ```
-/// use juggler::ota::ddi::{clock_is_set, WALL_CLOCK_FLOOR_SECS};
-///
-/// assert!(!clock_is_set(0));
-/// assert!(clock_is_set(WALL_CLOCK_FLOOR_SECS));
-/// ```
-pub const fn clock_is_set(secs_since_epoch: u64) -> bool {
-    secs_since_epoch >= WALL_CLOCK_FLOOR_SECS
-}
 
 /// Experimental: API may change before 1.0.
 ///
@@ -368,14 +346,6 @@ mod tests {
             s.validate(),
             Err(DdiSettingsError::StackTooSmall { .. })
         ));
-    }
-
-    #[test]
-    fn the_wall_clock_counts_as_set_from_2024() {
-        assert!(!clock_is_set(0));
-        assert!(!clock_is_set(1_704_067_199));
-        assert!(clock_is_set(1_704_067_200));
-        assert!(clock_is_set(u64::MAX));
     }
 
     #[test]

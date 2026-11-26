@@ -35,6 +35,8 @@ Wi-Fi, MQTT, LoRa, ESP-NOW, and OTA support libraries for ESP32 projects.
 **Out of scope:** General-purpose application-layer clients (HTTP, CoAP, WebSocket) and BLE provisioning flows.
 The DDI OTA client (`ota-ddi`, both tiers) carries a credential-bound transport that speaks only the DDI endpoints of one configured server ([ADR 027](docs/adr/027-ddi-transport-scope.md)).
 It is not published as a reusable HTTP API.
+HTTPS with one compiled-in trust anchor is its default transport: the ESP-IDF tier serves it, and the esp-hal tier refuses `https://` until its TLS stack lands ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+Plain `http://` exists only behind the `ota-ddi-insecure-http` lab feature.
 SoftAP captive-portal provisioning ships with two `SchemaProfile`s — `LorawanFieldDevice` and `WifiMqttDevice`.
 They are specified under [ADR 013](docs/adr/013-softap-provisioning-acceptance.md) (acceptance, 2026-06-11)
 and [ADR 014](docs/adr/014-wifi-mqtt-provisioning-profile.md) (Wi-Fi + MQTT generalisation, 2026-06-12).

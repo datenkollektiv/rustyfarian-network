@@ -39,7 +39,7 @@ pub(crate) enum HttpError {
     BadStatusLine,
     /// Status code was present and valid but not 200.
     NonSuccess { status: u16 },
-    /// URL could not be parsed as `http://<host>/<path>`.
+    /// URL could not be parsed as `http://<host>/<path>` or `https://<host>/<path>`.
     BadUrl,
 }
 
@@ -78,36 +78,53 @@ pub(crate) struct ResponseHeaders {
 
 // ── URL parser ───────────────────────────────────────────────────────────────
 
-/// Parsed `http://host[:port]/path` URL.
+/// Parsed `http://host[:port]/path` or `https://host[:port]/path` URL.
 ///
 /// The host is forwarded verbatim in the `Host` header; resolving it is the caller's concern
 /// (the DDI client looks a server name up through the station stack's DNS).
 pub(crate) struct ParsedUrl<'a> {
     pub host: &'a str,
     /// TCP port — used both to connect the socket and to populate the `Host`
-    /// request header when not the HTTP/1.1 default of 80 (per RFC 7230 §5.4,
+    /// request header when not the default of the scheme (per RFC 7230 §5.4,
     /// the `Host` field-value must mirror the authority component).
     pub port: u16,
     pub path: &'a str,
     /// Query including the leading `?`, or empty.
     pub query: &'a str,
+    /// The scheme is `https`; this parser opens no connection, so the caller picks the transport.
+    pub tls: bool,
 }
 
-/// Parse `http://host[:port][/path][?query][#fragment]`.
+impl ParsedUrl<'_> {
+    /// The port a URL of this scheme uses without an explicit one: 443 for `https`, 80 for `http`.
+    pub(crate) fn default_port(&self) -> u16 {
+        if self.tls {
+            443
+        } else {
+            80
+        }
+    }
+}
+
+/// Parse `http://host[:port][/path][?query][#fragment]`, or the same with `https://`.
 ///
-/// `https://` is rejected — plain HTTP only (ADR 011 §2).
-/// The scheme is matched case-insensitively.
+/// Any other scheme is rejected.
+/// The scheme is matched case-insensitively; a port left out is 80 for `http` and 443 for `https`.
 /// Userinfo (everything up to the last `@` in the authority) is dropped: this client does no authentication and never logs it.
 /// The authority ends at the first `/`, `?` or `#`; the fragment is never sent.
 /// The path defaults to `/` when absent; a path-less URL with a query yields path `/` plus that query.
 /// Any ASCII whitespace or control character is rejected so a URL can never inject request headers.
 pub(crate) fn parse_url(url: &str) -> Result<ParsedUrl<'_>, HttpError> {
-    const SCHEME: &str = "http://";
-    let prefix = url.get(..SCHEME.len()).ok_or(HttpError::BadUrl)?;
-    if !prefix.eq_ignore_ascii_case(SCHEME) {
+    let scheme_end = url.find("://").ok_or(HttpError::BadUrl)?;
+    let scheme = &url[..scheme_end];
+    let tls = if scheme.eq_ignore_ascii_case("http") {
+        false
+    } else if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else {
         return Err(HttpError::BadUrl);
-    }
-    let rest = &url[SCHEME.len()..];
+    };
+    let rest = &url[scheme_end + "://".len()..];
     if rest
         .bytes()
         .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
@@ -147,6 +164,7 @@ pub(crate) fn parse_url(url: &str) -> Result<ParsedUrl<'_>, HttpError> {
             }
             p.parse().map_err(|_| HttpError::BadUrl)?
         }
+        None if tls => 443,
         None => 80,
     };
 
@@ -159,6 +177,7 @@ pub(crate) fn parse_url(url: &str) -> Result<ParsedUrl<'_>, HttpError> {
         port,
         path,
         query,
+        tls,
     })
 }
 
@@ -268,39 +287,84 @@ fn eq_ignore_case(a: &[u8], b: &[u8]) -> bool {
 
 // ── Async exchange (embassy + `ota-ddi`) ─────────────────────────────────────
 
-#[cfg(all(feature = "embassy", feature = "ota-ddi"))]
+#[cfg(any(all(feature = "embassy", feature = "ota-ddi"), test))]
 pub(crate) mod async_client {
-    use embassy_net::tcp::TcpSocket;
+    use alloc::vec::Vec;
 
-    /// Sends `parts` (a DDI request head, then its body) and reads the response head ([`super::ddi::HeadParser`]).
+    use embedded_io_async::{Read, Write};
+    use juggler::ota::ddi::BodyFailure;
+
+    use super::ddi::{BodyReader, Framing, HeadError, HeadParser, ResponseHead};
+
+    /// Bytes asked for per body read of a JSON response; the read buffer lives in the request future.
+    const READ_CHUNK: usize = 512;
+
+    /// Sends `parts` (a DDI request head, then its body) and reads the response head ([`HeadParser`]).
     ///
-    /// The socket's read cursor ends right after the head, so the caller reads the body next.
+    /// `stream` is the connected TCP socket of a plain-HTTP request, or a TLS session over it (ADR 028).
+    /// The request is flushed before the head is read: `embedded-io-async` lets a `Write` keep bytes until `flush`, and the TLS session keeps one byte back when the socket takes a record in pieces.
+    /// On a TCP socket the flush waits until the server acknowledged the request, inside the caller's timeout.
+    /// The head is read one byte at a time, because a generic stream cannot hand bytes back: the stream's read cursor ends right after the head, so the caller reads the body next.
+    /// The end of the stream before the end of the head is [`HeadError::Io`].
     /// The caller bounds the whole exchange with one timeout.
-    pub(crate) async fn send_and_read_head(
-        socket: &mut TcpSocket<'_>,
+    pub(crate) async fn send_and_read_head<S: Read + Write>(
+        stream: &mut S,
         parts: &[&[u8]],
-    ) -> Result<super::ddi::ResponseHead, super::ddi::HeadError> {
-        use super::ddi::{HeadError, HeadParser};
-
+    ) -> Result<ResponseHead, HeadError> {
         for part in parts {
             let mut rest = *part;
             while !rest.is_empty() {
-                match socket.write(rest).await {
+                match stream.write(rest).await {
                     Ok(0) | Err(_) => return Err(HeadError::Io),
                     Ok(n) => rest = &rest[n..],
                 }
             }
         }
+        if stream.flush().await.is_err() {
+            return Err(HeadError::Io);
+        }
         let mut parser = HeadParser::new();
+        let mut byte = [0u8; 1];
         loop {
-            match socket.read_with(|buf| parser.feed(buf)).await {
-                Err(_) => return Err(HeadError::Io),
-                Ok(Ok(Some(head))) => return Ok(head),
-                Ok(Ok(None)) => {}
-                Ok(Err(e)) => return Err(e),
+            match stream.read(&mut byte).await {
+                Ok(0) | Err(_) => return Err(HeadError::Io),
+                Ok(_) => {}
+            }
+            if let Some(head) = parser.feed(&byte).1? {
+                return Ok(head);
             }
         }
     }
+
+    /// Reads the response body `framing` announces from `stream`, whose read cursor is right after the head.
+    ///
+    /// `wait` gives the wait of the next read, `None` once the request's deadline passed; a read that outlasts it, like a spent deadline, is [`BodyFailure::Timeout`].
+    /// A read error is [`BodyFailure::ServerUnreachable`]; the end of the stream ends the body, which [`BodyReader::finish`] then judges.
+    pub(crate) async fn read_body<S: Read>(
+        stream: &mut S,
+        framing: Framing,
+        mut wait: impl FnMut() -> Option<embassy_time::Duration>,
+    ) -> Result<Vec<u8>, BodyFailure> {
+        let mut reader = BodyReader::new(framing)?;
+        let mut chunk = [0u8; READ_CHUNK];
+        while !reader.is_done() {
+            let Some(wait) = wait() else {
+                return Err(BodyFailure::Timeout);
+            };
+            match embassy_time::with_timeout(wait, stream.read(&mut chunk)).await {
+                Err(_) => return Err(BodyFailure::Timeout),
+                Ok(Err(_)) => return Err(BodyFailure::ServerUnreachable),
+                Ok(Ok(0)) => break,
+                Ok(Ok(n)) => {
+                    reader.feed(&chunk[..n])?;
+                }
+            }
+        }
+        reader.finish()
+    }
+
+    #[cfg(test)]
+    mod tests;
 }
 
 // ── DDI extension (feature `ota-ddi`) ───────────────────────────────────────
@@ -373,7 +437,7 @@ pub(crate) mod ddi {
     /// The request head of a DDI request, in a heap buffer of exactly its size.
     ///
     /// `POST` and `PUT` always carry `Content-Type: application/json` and a `Content-Length` of `body_len` (0 included); a `GET` carries neither.
-    /// `Host` names the port unless it is 80 (RFC 7230 §5.4: the field mirrors the URL authority, and a server that routes by `Host` needs a non-default port).
+    /// `Host` names the port unless it is the default of the URL's scheme, 80 or 443 (RFC 7230 §5.4: the field mirrors the URL authority, and a server that routes by `Host` needs a non-default port).
     /// Every request asks the server to close the connection after the response.
     /// The head holds the `Authorization` value, the token included; it is freed, not zeroed, when the caller drops it, like the copies the ESP-IDF tier's HTTP client makes.
     pub(crate) fn request_head(
@@ -384,7 +448,7 @@ pub(crate) mod ddi {
         body_len: usize,
     ) -> Vec<u8> {
         let mut port_buf = [0u8; 20];
-        let port: &[u8] = if url.port == 80 {
+        let port: &[u8] = if url.port == url.default_port() {
             &[]
         } else {
             decimal(&mut port_buf, u64::from(url.port))
@@ -953,8 +1017,32 @@ mod tests {
     }
 
     #[test]
-    fn url_https_rejected() {
-        assert!(parse_url("https://192.168.1.1/firmware.bin").is_err());
+    fn url_https_parses_with_its_default_port() {
+        let p = parse_url("https://ddi.example/firmware.bin").unwrap();
+        assert_eq!(
+            (p.host, p.port, p.path),
+            ("ddi.example", 443, "/firmware.bin")
+        );
+        assert!(p.tls);
+        assert_eq!(p.default_port(), 443);
+        let p = parse_url("HTTPS://ddi.example:8443/x").unwrap();
+        assert_eq!((p.host, p.port, p.tls), ("ddi.example", 8443, true));
+        let p = parse_url("http://ddi.example:443/x").unwrap();
+        assert_eq!((p.port, p.tls, p.default_port()), (443, false, 80));
+    }
+
+    #[test]
+    fn url_other_scheme_rejected() {
+        for url in [
+            "ftp://192.168.1.1/firmware.bin",
+            "httpss://h/x",
+            "htt://h/x",
+            "://h/x",
+            "h/x",
+            "h/x?u=http://h/x",
+        ] {
+            assert!(parse_url(url).is_err(), "{url:?}");
+        }
     }
 
     #[test]

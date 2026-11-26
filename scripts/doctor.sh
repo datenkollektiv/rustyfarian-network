@@ -162,6 +162,18 @@ check_cmd espflash       espflash       optional    "cargo install espflash     
 check_cmd mosquitto_pub  mosquitto_pub  optional    "brew install mosquitto        (needed for: just ddi-nudge, just mqtt-pub)"
 check_cmd mosquitto_sub  mosquitto_sub  optional    "brew install mosquitto        (needed for: just mqtt-sub)"
 
+# --- Bare-metal Mbed TLS build (ota-ddi, ADR 028): esp-clang and cmake, installed by `just setup clang` ---
+if esp_clang_bin="$("$(dirname "$0")/esp-clang.sh" path 2>/dev/null)"; then
+    printf "  %-14s ok       %s\n" esp-clang "$esp_clang_bin"
+else
+    printf "  %-14s --       %s\n" esp-clang "(optional, needed for: just check-ota-ddi-hal, just clippy-ota-ddi-hal, hal_*_ddi examples; run: just setup clang)"
+fi
+if cmake_info="$("$(dirname "$0")/esp-clang.sh" cmake 2>/dev/null)"; then
+    printf "  %-14s ok       %s\n" cmake "$cmake_info"
+else
+    printf "  %-14s --       %s\n" cmake "(optional, needed for: just setup clang) cmake 3.19+ and make: brew install cmake, or apt install cmake make"
+fi
+
 # --- Router automation (optional) — `just router` for unattended bench router steps ---
 # Without it the router steps still run attended (`just bench … --attended`): a person blocks the board.
 # Reports presence and state only: the secrets are decrypted in memory and only key names are checked.

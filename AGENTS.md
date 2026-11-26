@@ -61,7 +61,7 @@ The ESP-IDF and esp-hal tiers implement the traits and hardware lifecycle; they 
 All build, test, lint, and flash operations go through `just` recipes — never invoke `cargo` directly for these.
 
 ```bash
-just setup [esp|tools]     # idempotent: esp = espup toolchain + ldproxy + espflash, tools = cargo-deny + cargo-audit; then doctor
+just setup [esp|tools|clang]     # idempotent: esp = espup toolchain + ldproxy + espflash, tools = cargo-deny + cargo-audit, clang = esp-clang for the bare-metal Mbed TLS build + cmake/make check; then doctor
 just fmt                   # cargo fmt — modifies files
 just verify                # fmt-check + host lints + guard scripts + all host tests — offline, host-only, non-modifying
 just verify-idf            # ESP-IDF tier: workspace check + clippy, per-domain checks and lints (riscv32imac-esp-espidf)
