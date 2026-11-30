@@ -6,7 +6,7 @@ The profile is fleet DDI profile 0.4.0, frozen on 2026-11-21.
 A change to its hashed region (§1 to §6, the §7 pass criteria and the declared divergences) is a MINOR bump, and the fleet relays every bump here.
 Status: the ESP-IDF client serves HTTPS with one compiled-in trust anchor (device code compiled and linted on 2026-11-27, not run on hardware), the esp-hal client serves HTTPS too since its TLS session passed the acceptance on 2026-11-29 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md)), and this transient doc is archived when the feature closes.
 On 2026-11-28 the maintainer decided that esp-hal HTTPS and the `mqtts://` nudge with the compiled-in CA both ship in 0.9.0 on both tiers, so 0.9.0 ships DDI over HTTPS on both tiers.
-Both items are in scope for 0.9.0 and still open: esp-hal `https://` is accepted on C3, C6 and S3 (2026-11-29) but its release images and SNTP are not done, and `mqtts://` is implemented on ESP-IDF (not run on hardware) and on esp-hal (S3b, 2026-11-30, not run on hardware).
+Both items are in scope for 0.9.0 and still open: esp-hal `https://` is accepted on C3, C6 and S3 (2026-11-29) but its release images are not done, and its SNTP example helper (E3a) passed the bench on C3, C6 and S3 (2026-11-30), and `mqtts://` is implemented on ESP-IDF (not run on hardware) and on esp-hal (S3b, 2026-11-30, not run on hardware).
 
 2026-11-29, decided by the maintainer:
 
@@ -137,6 +137,12 @@ Consumer code that targets both tiers must allow for them.
 - 2026-11-30 (S3b): `mqtt-tls` is not supported on the classic ESP32 (`xtensa-esp32-none-elf`) on esp-hal; Mbed TLS is never built or linted there.
 - 2026-11-30 (S3b): `MqttConfig::tls_heap_reserve` defaults to 36 KiB on esp-hal, where each `mqtts://` attempt checks the free heap before the TCP connect and right before the session allocates, and to 0 on ESP-IDF, which has no check by default; on both it reads the free heap and reserves nothing.
 - 2026-11-30 (S3b): an interrupted TLS write ends the esp-hal `mqtts://` session (logged `tls write interrupted`), and the runner reconnects at the normal pace; this library adds no such latch on ESP-IDF, where esp-mqtt owns the TLS session.
+- 2026-11-30 (E3a): the esp-hal tier has an SNTP example helper (`examples/common/sntp.rs`, `sntpc` 0.11 over `sntpc-net-embassy` 0.11) that sets the wall clock with `tls::set_wall_clock` from the build-time `NTP_SERVER` (default `pool.ntp.org`).
+- The SNTP helper is an example, not library API, so both tiers keep the app owning SNTP, as the ESP-IDF examples do with esp-idf-svc `EspSntp`; the `hal_*_ddi_tls` images (E3) are still open.
+- 2026-11-30 (E3a, bench): `c3/sntp`, `c6/sntp` and `s3/sntp` (images `hal_c3_sntp`, `hal_c6_sntp` and `hal_esp32s3_sntp`) passed on the remote bench at git revision 2e0569a, with the default server `pool.ntp.org`.
+- 2026-11-30 (E3a, bench): the run clears G13 for the default server, because the IoT network reaches `pool.ntp.org` on UDP 123, so the lab NTP server is not needed.
+- 2026-11-30 (E3a, after the bench run): a code review changed the helper so that retries rotate through up to four resolved addresses, with `smoltcp` `dns-max-result-count-4` set through a `smoltcp` =0.13.1 dev-dependency of the hal crate, and a failed attempt logs the address it asked.
+- 2026-11-30 (E3a, after the bench run): `juggler::sntp::WALL_CLOCK_CEILING_SECS` (2_085_978_496, 2036-02-07T06:28:16Z) now bounds `check_ntp_time`, because `sntpc` 0.11 moves a pre-1970 transmit timestamp into the next NTP era; the helper and every `juggler::sntp` client must move the ceiling before 2036, and the rerun of the three SNTP checks on hardware is owed.
 - 2026-11-30 (S3b): an image that runs `mqtts://` and DDI `https://` together needs a heap for two TLS sessions, planned at about 136 KiB on the C3 and S3; the 104 KiB heap of `hal_c3_ddi` is predicted to fail DDI requests while MQTT is up, and the heap policy is open until S4 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md) Blockers).
 
 ### Undelivered `rolled_back` report

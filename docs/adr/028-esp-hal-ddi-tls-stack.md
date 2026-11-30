@@ -13,6 +13,10 @@ The TLS session passed its hardware acceptance on C3, C6 and S3, so the status s
 2026-11-29 (S4): the esp-hal transport serialises its TLS sessions to one at a time, a request that finds the session taken is refused at once without a connection, and the rerun on C3, C6 and S3 passed (bench `tls-acceptance`, 2/2 each).
 2026-11-30 (S3b): the `mqtts://` session is implemented in the library, and the one-at-a-time rule above stays a rule of the DDI transport (`TlsSlot`), because the MQTT session does not take that slot.
 An `mqtts://` session and a DDI `https://` session can therefore run at once, which is the heap question under Blockers.
+2026-11-30 (E3a): the esp-hal wall clock is an SNTP example helper (`examples/common/sntp.rs`) over `sntpc` 0.11 and `sntpc-net-embassy` 0.11, and its pure server and floor rules are in `juggler::sntp`.
+Decision (2026-11-30): `sntpc` 0.11 over a hand-rolled packet codec, enabled by the `embassy-net` 0.9 bump (`embassy-sync` 0.8, `smoltcp` 0.13) that lets it resolve on the pinned wave, kept as an example helper and not library API, so the tiers stay at parity with the app owning SNTP.
+The SNTP helper passed the bench on C3, C6 and S3 (images `hal_c3_sntp`, `hal_c6_sntp` and `hal_esp32s3_sntp`, git revision 2e0569a, default server `pool.ntp.org`), which clears G13 for the default server.
+2026-11-30 (E3a, after the bench run): a code review changed the helper to retry through up to four resolved addresses and to bound the clock with `juggler::sntp::WALL_CLOCK_CEILING_SECS` (2036-02-07T06:28:16Z, the end of NTP era 0), and these two changes have not yet run on hardware.
 
 ## Context
 
@@ -29,7 +33,7 @@ The ESP-IDF tier meets this with the mbedTLS that ESP-IDF ships (`esp_http_clien
 The esp-hal tier has no TLS stack: its DDI transport is a hand-rolled HTTP/1.1 client over an `embassy-net` `TcpSocket`.
 The feature doc listed "esp-hal TLS stack choice" as an open question.
 
-The stack must fit the pinned bare-metal wave: `esp-hal` =1.2.2, `esp-radio` =1.0.0-beta.1, `esp-rtos` =0.4.0, `embassy-net` =0.8.0 (`embedded-io-async` 0.7), `heapless` 0.9.
+The stack must fit the pinned bare-metal wave: `esp-hal` =1.2.2, `esp-radio` =1.0.0-beta.1, `esp-rtos` =0.4.0, `embassy-net` =0.9.1 since 2026-11-30, before =0.8.0 (`embedded-io-async` 0.7), `heapless` 0.9.
 The ESP32-C3 is the tight target: `riscv32imc` has no atomic compare-and-swap, so `alloc::sync::Arc` does not exist there.
 The `hal_c3_ddi` example runs a 72 KiB heap and kept about 17 KB free during plain-HTTP downloads.
 

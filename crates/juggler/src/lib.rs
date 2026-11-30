@@ -118,6 +118,8 @@ pub(crate) mod test_support;
 pub mod backoff;
 // The device identity grammar of the fleet DDI profile, shared by `ota::ddi` and `provisioning`.
 pub mod identity;
+// The NTP server spec and the plausibility rule of an SNTP answer (the esp-hal examples' wall clock).
+pub mod sntp;
 pub mod status_colors;
 pub mod tls;
 #[cfg(feature = "std")]

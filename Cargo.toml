@@ -63,7 +63,7 @@ esp-println = { version = "=0.18.0", default-features = false }
 # aligned with what `esp-rtos 0.4.0` pulls transitively. Mismatched minors produce
 # duplicate Signal/Channel types that don't interoperate at task boundaries.
 embassy-executor = { version = "=0.10.0", default-features = false }
-embassy-net = { version = "=0.8.0", default-features = false }
+embassy-net = { version = "=0.9.1", default-features = false }
 embassy-time = { version = "=0.5.1", default-features = false }
 embassy-sync = { version = "=0.8.0", default-features = false }
 embassy-futures = { version = "0.1" }

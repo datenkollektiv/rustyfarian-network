@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rustyfarian-esp-idf-network` `mqtt-tls`: `MqttBuilder::with_trust_anchor` opens `mqtts://` verified against one compiled-in CA, with no `mqtt://` fallback and a wall-clock gate before every connect; `idf_c3_ddi_tls` and `idf_c6_ddi_tls` take the nudge over it on `MQTTS_PORT` (default 8883), not yet run on hardware ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
 - `rustyfarian-esp-hal-network` `mqtt-tls` opens `mqtts://` with the same `MqttBuilder::with_trust_anchor`, one verified Mbed TLS session per connection under `minimq`, behind the shared `tls` feature and `tls::set_wall_clock`; not yet run on hardware ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
 - `juggler` `MqttConfig::with_tls_heap_reserve` sets the free heap an `mqtts://` attempt needs before it starts (a check, not a reservation), with `DEFAULT_MQTT_TLS_HEAP_RESERVE` at 36 KiB on `rustyfarian-esp-hal-network` and 0 on `rustyfarian-esp-idf-network`.
+- `juggler` `sntp` module with `NtpServer::parse` (an IPv4 literal or DNS name, port 123 by default) and `check_ntp_time`, which accepts only 2024-01-01 up to `WALL_CLOCK_CEILING_SECS` (2036-02-07, the end of NTP era 0), the host-tested rules of the esp-hal SNTP helper.
+- `rustyfarian-esp-hal-network` SNTP example helper (`examples/common/sntp.rs`, `sntpc` 0.11) that sets `tls::set_wall_clock` from the build-time `NTP_SERVER`, with the smoke images `hal_c3_sntp`, `hal_c6_sntp` and `hal_esp32s3_sntp`; not yet run on hardware ([ddi-client-v1](docs/features/ddi-client-v1.md)).
 
 ### Changed
 
@@ -37,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rustyfarian-esp-hal-network` `mqtt-tls` needs the same esp-clang as `ota-ddi` (`CLANG_PATH`, CMake 3.19 or newer) and is not supported on the classic ESP32 ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
 - **Breaking:** `rustyfarian-esp-hal-network` `MqttError` gains the `InvalidServerName(ServerNameError)` variant, which `MqttBuilder::build` returns for a broker host that is not a TLS server name, so an exhaustive `match` on it needs a new arm, also in plain-MQTT firmware.
 - `TrustAnchor`, `ServerName` and the wall-clock floor move to the always-compiled `juggler::tls` and stay re-exported from `juggler::ota::ddi`.
+- **Breaking:** `rustyfarian-esp-hal-network` bumps the workspace `embassy-net` pin from `=0.8.0` to `=0.9.1` (`embassy-sync` 0.8 and `smoltcp` 0.13), which changes TCP timing for the MQTT runner and the DDI transport, so the bench must recheck them, and firmware that depends on `embassy-net` directly must move to 0.9 (`UdpSocket::send_to_with` closures return `(usize, R)`) ([ddi-client-v1](docs/features/ddi-client-v1.md)).
 
 ### Removed
 

@@ -162,6 +162,27 @@ Fix: `features = ["embedded-storage"]` for the provisioning store; inherent `Fla
 Missing ones show as `E0432: unresolved import 'embassy_net::udp'` or a `smoltcp` `compile_error!` deep in the graph.
 Fix: forward them on the consuming crate's `embassy-net` dep (`embassy` feature in `crates/rustyfarian-esp-hal-network/Cargo.toml`).
 
+**The workspace `embassy-net` pin is `=0.9.1` since 2026-11-30 (E3a); it binds `embassy-sync` 0.8.0 and `smoltcp` 0.13.1, so the `embassy-sync` `=0.8.0` pin holds.**
+The `embassy-sync` 0.6.2 and 0.7.2 copies stay in the lockfile for other crates.
+The TCP and DNS sources of `embassy-net` 0.8.0 and 0.9.1 are identical, and no feature name the hal crate forwards changed.
+`smoltcp` 0.13 made ICMP echo replies opt-in, so the `embassy` feature forwards `embassy-net?/auto-icmp-echo-reply`; without it a healthy board no longer answers ping.
+
+**`smoltcp` 0.12 to 0.13 changes TCP timing, not just the API.**
+Retransmit backoff follows RFC 6298, the retransmit timer restarts on new ACKs, zero-window probes are sent, bytes outside the receive window are rejected, and a socket whose local IP is no longer assigned closes.
+These can shift `TcpSocket::flush`, `set_timeout` and the MQTT stall deadline, so the bench (G13) must confirm them before they are relied on.
+
+**`sntpc-net-embassy` 0.11 binds `embassy-net` 0.9, and the SNTP helper needs one UDP socket slot per attempt.**
+The helper uses the slot from `STA_SOCKET_COUNT` (3 plus 1 with `mqtt-tls`) and drops it after each attempt, so an image that holds its own UDP socket at the same time needs a larger `StackResources`.
+The helper's `sntpc` client clock is `WALL_CLOCK_FLOOR_SECS` plus the uptime; it only picks the NTP era, so the round-trip and offset values are meaningless.
+
+**`sntpc` 0.11 moves a transmit timestamp before 1970 into the next NTP era, so a broken answer reads as 2036 to 2106 and passes a floor-only check.**
+`reconstruct_timestamp` (`sntpc` `lib.rs` line 714) picks the era nearest the client clock and skips every candidate before 1970, so no choice of client clock catches it.
+Fix: `juggler::sntp::check_ntp_time` also refuses from `WALL_CLOCK_CEILING_SECS`, the end of NTP era 0 (2036-02-07); every client of it must move that bound before 2036.
+
+**`embassy-net` `dns_query` returns at most ONE address by default: `smoltcp` `DNS_MAX_RESULT_COUNT` is 1 unless a `dns-max-result-count-*` feature sets it.**
+A retry loop over "the returned addresses" therefore never rotates, and re-resolving per attempt may hand back the same address from the router's cache.
+The hal crate's examples set `dns-max-result-count-4` through a `smoltcp` dev-dependency (`pool.ntp.org` answers four); the library sets none, and two different values in one build make `smoltcp`'s build script panic with `multiple values set for feature`.
+
 **`embassy-net::TcpSocket` server loop: `accept(port)` is listen and wait in one; `close()` only sends FIN; `flush()` must follow before reuse.**
 Without `flush()` the old connection lingers in FIN-WAIT and races the next accept; `abort()` (RST) also needs `flush()`.
 Pattern: `loop { accept; serve; close; flush.await }` — see `provisioning/portal.rs::run`.

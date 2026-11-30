@@ -1,0 +1,27 @@
+# SNTP wall clock of the esp-hal tier on the C6 (E3a): Wi-Fi up, one query through `examples/common/sntp.rs`, then `tls::set_wall_clock`.
+# Prints `[sntp] wall clock set to <secs> (<UTC>) from <server>` once, or `[sntp] wall clock not set from <server>: …` after three attempts, then `[app] idle, heartbeat` every 30 s.
+# Build variable: `NTP_SERVER` (`host` or `host:port`, default `pool.ntp.org`); the IoT network must reach it on UDP 123 (G13 in docs/critical-path.md).
+examples = ["hal_c6_sntp"]
+
+[[step]]
+say = "Check the signal of the joined AP (warns below -75 dBm)"
+expect = 'link up #1(?! .*rssi -(7[6-9]|[89]\d) dBm)'
+reject = 'rssi -(7[6-9]|[89]\d) dBm'
+timeout = 90
+optional = true
+arm = false       # printed during the reset, before the step
+
+[[step]]
+say = "Wait for the SNTP answer"
+# Wi-Fi, one DNS lookup (5 s, repeated only after a failure) and up to three queries (4 s each, 2 s apart, each to the next address) fit well inside the timeout.
+expect = '\[sntp\] wall clock set to \d+ \(20\d\d-'
+reject = '\[sntp\] wall clock not set|kiss-of-death|refusing to start|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 120
+arm = false       # printed right after the reset, before the step
+
+[[step]]
+say = "Wait for the heartbeat and leave it running"
+expect = '\[app\] idle, heartbeat'
+reject = 'PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('   # ESP-ROM / rst: is a reboot
+timeout = 45
+arm = false
