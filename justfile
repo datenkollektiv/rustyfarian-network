@@ -382,7 +382,7 @@ check-mqtt-hal-embassy:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt,esp32c6,unstable,rt,embassy --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
 
-# check the esp-hal mqtts:// build (mqtt-tls) and the hal_*_mqtts_acceptance images on ESP32-C3 (no atomic read-modify-write), ESP32-C6 and ESP32-S3 (Xtensa); it builds Mbed TLS, so the recipe exports CLANG_PATH
+# check the esp-hal mqtts:// build (mqtt-tls) and the hal_*_mqtts_acceptance and hal_*_sntp images on ESP32-C3 (no atomic read-modify-write), ESP32-C6 and ESP32-S3 (Xtensa); it builds Mbed TLS, so the recipe exports CLANG_PATH
 [group('build')]
 check-mqtt-tls-hal:
     #!/usr/bin/env bash
@@ -395,8 +395,11 @@ check-mqtt-tls-hal:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c3,unstable,rt,embassy --example hal_c3_mqtts_acceptance --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c6,unstable,rt,embassy --example hal_c6_mqtts_acceptance --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32s3,unstable,rt,embassy --example hal_esp32s3_mqtts_acceptance --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c3,unstable,rt,embassy --example hal_c3_sntp --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c6,unstable,rt,embassy --example hal_c6_sntp --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32s3,unstable,rt,embassy --example hal_esp32s3_sntp --target-dir {{ hal_dir }}
 
-# lint the esp-hal mqtts:// build (mqtt-tls) on ESP32-C3, ESP32-C6 and ESP32-S3, plus mqtt-tls next to ota-ddi on ESP32-C3 and the DDI examples built with mqtt-tls (hal_c3_ddi, hal_c6_ddi, hal_esp32s3_tls_acceptance) and the hal_*_mqtts_acceptance images; exports CLANG_PATH for Mbed TLS
+# lint the esp-hal mqtts:// build (mqtt-tls) on ESP32-C3, ESP32-C6 and ESP32-S3, plus mqtt-tls next to ota-ddi on ESP32-C3 and the DDI examples built with mqtt-tls (hal_c3_ddi, hal_c6_ddi, hal_esp32s3_tls_acceptance) and the hal_*_mqtts_acceptance and hal_*_sntp images; exports CLANG_PATH for Mbed TLS
 [group('build')]
 clippy-mqtt-tls-hal:
     #!/usr/bin/env bash
@@ -413,6 +416,9 @@ clippy-mqtt-tls-hal:
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c3,unstable,rt,embassy --example hal_c3_mqtts_acceptance -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c6,unstable,rt,embassy --example hal_c6_mqtts_acceptance -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32s3,unstable,rt,embassy --example hal_esp32s3_mqtts_acceptance -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c3,unstable,rt,embassy --example hal_c3_sntp -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c6,unstable,rt,embassy --example hal_c6_sntp -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32s3,unstable,rt,embassy --example hal_esp32s3_sntp -- -D warnings
 
 # guard: a plain mqtt build on ESP32-C3 must not pull mbedtls-rs (plain mqtt:// needs no esp-clang)
 [group('build')]

@@ -49,6 +49,8 @@ fn main() {
     // (`hal_*_mqtts_acceptance`, ADR 028).
     println!("cargo:rerun-if-env-changed=MQTTS_PORT");
     println!("cargo:rerun-if-env-changed=MQTTS_ACCEPT_REFUSAL");
+    // The NTP server of the `hal_*_sntp` examples (`examples/common/sntp.rs`).
+    println!("cargo:rerun-if-env-changed=NTP_SERVER");
     // Wi-Fi credentials used by the connectivity examples.
     println!("cargo:rerun-if-env-changed=WIFI_SSID");
     println!("cargo:rerun-if-env-changed=WIFI_PASS");

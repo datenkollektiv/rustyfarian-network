@@ -149,6 +149,7 @@ embassy = [
     "embassy-net?/udp",
     "embassy-net?/tcp",
     "embassy-net?/medium-ethernet",
+    "embassy-net?/auto-icmp-echo-reply",
     "dep:embassy-time",
     "dep:embedded-io-async",
     "dep:static_cell",
@@ -292,6 +293,15 @@ embassy-futures  = { workspace = true }
 # can reach juggler::ota, juggler::provisioning, juggler::wifi, juggler::mqtt, and
 # juggler::lora without pulling in any chip-specific hardware crate.
 juggler = { workspace = true, default-features = false, features = ["ota", "ota-ddi", "ota-flash-kv", "provisioning", "flash-store", "wifi", "mqtt", "lora", "espnow"] }
+# The SNTP wall clock of the `hal_*_sntp` examples (`examples/common/sntp.rs`); the library depends on neither.
+# `sntpc-net-embassy` binds `embassy-net` 0.9 (the workspace pin) and so `embassy-sync` 0.8.
+# `log` only: `defmt` would break the bare-metal link (`minimq` row of CLAUDE.md).
+sntpc            = { version = "=0.11.0", default-features = false, features = ["log"] }
+sntpc-net-embassy = { version = "=0.11.0", default-features = false, features = ["log"] }
+# Up to four DNS answers per lookup (smoltcp keeps one by default), so the SNTP helper's retries rotate through the pool addresses.
+# Examples only: the library sets no smoltcp limit, and a firmware that sets another `dns-max-result-count-*` must drop this one.
+# The version is the one `embassy-net` 0.9.1 resolves; it must move with it.
+smoltcp          = { version = "=0.13.1", default-features = false, features = ["dns-max-result-count-4"] }
 
 # The examples are the firmware: they carry `esp-println` (console) and `esp-backtrace`
 # (panic handler) themselves. The target triple is the only place that can carry the chip
@@ -428,4 +438,18 @@ required-features = ["wifi", "mqtt-tls", "esp32c6", "rt", "embassy", "unstable"]
 
 [[example]]
 name = "hal_esp32s3_mqtts_acceptance"
+required-features = ["wifi", "mqtt-tls", "esp32s3", "rt", "embassy", "unstable"]
+
+# The SNTP wall clock smoke images: the helper compiled before the `hal_*_ddi_tls` images call it.
+# `mqtt-tls` brings `tls` (`set_wall_clock`) and the DNS the helper needs.
+[[example]]
+name = "hal_c3_sntp"
+required-features = ["wifi", "mqtt-tls", "esp32c3", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_c6_sntp"
+required-features = ["wifi", "mqtt-tls", "esp32c6", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_esp32s3_sntp"
 required-features = ["wifi", "mqtt-tls", "esp32s3", "rt", "embassy", "unstable"]
