@@ -1,0 +1,7 @@
+# TLS overlay for mqtt-tls examples without OTA, layered on sdkconfig.defaults via ESP_IDF_SDKCONFIG_DEFAULTS
+# by scripts/build-example.sh and scripts/flash.sh.
+# An OTA example gets the same option from sdkconfig.ota.defaults instead.
+
+# mbedTLS ignores certificate validity dates without this option, and it is off by default in ESP-IDF.
+# `MqttBuilder::build` refuses a trust anchor in an image built without it.
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y

@@ -125,6 +125,13 @@ case "$prefix" in
                 image_args+=(--partition-table "$workspace_root/partitions.ota.csv" --flash-size 4mb)
                 erase_args+=(--erase-parts otadata)
             fi
+        elif printf '%s' "$idf_features" | grep -q "mqtt-tls"; then
+            # An mqtt-tls example without OTA needs CONFIG_MBEDTLS_HAVE_TIME_DATE from the TLS overlay.
+            workspace_root="$(cd "$SCRIPT_DIR/.." && pwd)"
+            if ! apply_tls_sdkconfig "$workspace_root"; then
+                printf 'Error: %s/sdkconfig.tls.defaults not found; an mqtt-tls image needs it.\n' "$workspace_root" >&2
+                exit 1
+            fi
         fi
 
         # Populate the stable bootloader cache for this chip and variant (no-op once cached).
@@ -187,9 +194,9 @@ case "$prefix" in
             erase_args+=(--erase-parts otadata)
         fi
 
-        # An ota-ddi build compiles Mbed TLS with a clang that has the riscv32 and xtensa back ends. Checked before
-        # the bootloader build below, so a missing compiler fails at once.
-        if printf '%s' "$hal_features" | grep -q "ota-ddi"; then
+        # An ota-ddi or mqtt-tls build compiles Mbed TLS with a clang that has the riscv32 and xtensa back ends.
+        # Checked before the bootloader build below, so a missing compiler fails at once.
+        if printf '%s' "$hal_features" | grep -Eq "ota-ddi|mqtt-tls"; then
             CLANG_PATH="$("$SCRIPT_DIR/esp-clang.sh" path)"
             export CLANG_PATH
         fi

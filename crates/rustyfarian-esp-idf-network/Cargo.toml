@@ -248,3 +248,16 @@ required-features = ["wifi", "mqtt-tls", "ota-ddi"]
 [[example]]
 name = "idf_c6_ddi_tls"
 required-features = ["wifi", "mqtt-tls", "ota-ddi"]
+
+# Bench images of the mqtts:// hardware acceptance (ADR 028, D8); the esp-hal twins log the same [accept] lines.
+[[example]]
+name = "idf_c3_mqtts_acceptance"
+required-features = ["wifi", "mqtt-tls"]
+
+[[example]]
+name = "idf_c6_mqtts_acceptance"
+required-features = ["wifi", "mqtt-tls"]
+
+[[example]]
+name = "idf_esp32s3_mqtts_acceptance"
+required-features = ["wifi", "mqtt-tls"]

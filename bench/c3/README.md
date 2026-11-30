@@ -18,6 +18,8 @@
 | `ddi-idf` | `idf_c3_ddi` | DDI OTA against a lab server: forced update, `up_to_date` and chip gate (1007), cancel and reset mid-download, rollback (1004) and its sticky refusal, wrong sha256 (1002), each row probed on the server | lab DDI server (`DDI_MGMT_*`), local broker, seven bundles published with `just ddi-publish`, see header |
 | `ddi-hal` | `hal_c3_ddi` | the `ddi-idf` chain step for step on the esp-hal tier, same patterns, only the example names differ | as `ddi-idf`, with `hal_*` bundles |
 | `tls-link` | `hal_c3_tls_link` | Mbed TLS draws random bytes with the radio on and after the Wi-Fi controller drop, the entropy latch sets and the socket gate refuses I/O; no TLS session (ADR 028) | none (no network, no build variables) |
+| `mqtts-acceptance` | `hal_c3_mqtts_acceptance`, `idf_c3_mqtts_acceptance` | `mqtts://` on both tiers: closed while the wall clock is unset, connects once it is set, 20 QoS 1 messages and one 256-byte message round-trip (ADR 028, D8) | lab CA (`just ddi-lab-ca`), `LOCAL_MQTT_TLS=1 just mosquitto up`, `MQTT_HOST`, `DDI_CA_CERT`, `DDI_WALL_CLOCK_SECS`, `MQTTS_PORT=8448`, see header |
+| `mqtts-refusal` | `hal_c3_mqtts_acceptance`, `idf_c3_mqtts_acceptance` | `mqtts://` on both tiers refuses a broker certificate from another CA and never connects | as `mqtts-acceptance`, with `MQTTS_PORT=8449` and `MQTTS_ACCEPT_REFUSAL=1` |
 
 The scenario checks and the default-scenario checks (`espnow-power-cycle`, `espnow-peer-session`, `espnow-soak`) need different `ESPNOW_SCENARIO` settings; see the headers.
 Holding BOOT through a reset enters download mode; press RST again without BOOT.

@@ -65,6 +65,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MQTT_PASS");
     // The broker port of the `mqtts://` nudge in the DDI TLS examples (`idf_c3_ddi_tls`, `idf_c6_ddi_tls`).
     println!("cargo:rerun-if-env-changed=MQTTS_PORT");
+    // The build-time clock seed and the refusal mode of the mqtts:// acceptance images (`idf_*_mqtts_acceptance`).
+    println!("cargo:rerun-if-env-changed=DDI_WALL_CLOCK_SECS");
+    println!("cargo:rerun-if-env-changed=MQTTS_ACCEPT_REFUSAL");
     // Rerun trigger for sdkconfig (ESP-IDF config changes require a rebuild).
     // `sdkconfig.defaults` lives at the workspace root, not this crate's root;
     // `rerun-if-changed` paths are relative to the crate dir, so reach up two
@@ -72,6 +75,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../../sdkconfig.defaults");
     println!("cargo:rerun-if-changed=../../sdkconfig.sta-only.defaults");
     println!("cargo:rerun-if-changed=../../sdkconfig.ota.defaults");
+    println!("cargo:rerun-if-changed=../../sdkconfig.tls.defaults");
     println!("cargo:rerun-if-changed=../../partitions.ota.csv");
     // Required for ESP-IDF ldproxy linker argument injection.
     embuild::espidf::sysenv::output();

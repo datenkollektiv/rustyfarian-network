@@ -366,11 +366,13 @@ impl Runner {
         // SAFETY: a read-only query of the heap allocator, callable from any task.
         let free = unsafe { esp_idf_svc::sys::esp_get_free_heap_size() } as usize;
         let open = free >= self.config.tls_heap_reserve;
+        // The reserve is not interpolated: `ClientConfig` carries the credentials,
+        // so CodeQL reports any value read through it as cleartext credential
+        // logging. The firmware set the reserve and can log it from its own value.
         if !open && !HEAP_LOW_WARNED.swap(true, Ordering::Relaxed) {
             log::warn!(
-                "[mqtt] mqtts:// attempt skipped: free heap {} B is below the TLS reserve of {} B; retrying until it is not (logged once per boot)",
-                free,
-                self.config.tls_heap_reserve
+                "[mqtt] mqtts:// attempt skipped: free heap {} B is below the TLS reserve; retrying until it is not (logged once per boot)",
+                free
             );
         }
         open
