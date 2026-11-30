@@ -8,6 +8,7 @@
 
 use core::fmt;
 use core::net::Ipv4Addr;
+use core::time::Duration;
 
 use crate::tls::{clock_is_set, WALL_CLOCK_FLOOR_SECS};
 
@@ -205,13 +206,185 @@ pub fn check_ntp_time(unix_secs: u64) -> Result<u64, ImplausibleTime> {
     }
 }
 
+/// Experimental: API may change before 1.0.
+///
+/// How far an NTP answer may lie behind the clock that an earlier answer set: 5 s.
+///
+/// The slack covers whole-second answers, the network delay and the drift of the monotonic clock between two syncs (well under a second per hour); a later answer always pulls the clock forward.
+pub const MAX_NTP_STEP_BACK: Duration = Duration::from_secs(5);
+
+/// Experimental: API may change before 1.0.
+///
+/// An NTP answer that would move a clock set by an earlier answer back by more than [`MAX_NTP_STEP_BACK`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockStepBack {
+    /// The refused answer, Unix seconds.
+    pub answer_secs: u64,
+    /// The clock the earlier answer set, read at the time of this answer, Unix seconds.
+    pub running_secs: u64,
+}
+
+impl fmt::Display for ClockStepBack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the server answered {} s since the epoch, {} s behind the clock an earlier answer set; refused (at most {} s back)",
+            self.answer_secs,
+            self.running_secs - self.answer_secs,
+            MAX_NTP_STEP_BACK.as_secs()
+        )
+    }
+}
+
+/// Experimental: API may change before 1.0.
+///
+/// Accepts an NTP answer as the next wall clock reading unless it moves a clock that an earlier answer set back by more than [`MAX_NTP_STEP_BACK`].
+///
+/// SNTP is unauthenticated, so an on-path attacker can answer any plausible time, and a clock pushed back makes an expired certificate look valid again.
+/// `running` is the clock that the last accepted answer of this boot set, read now (`None` before the first one); a forward step is always accepted, since a later time revives no certificate and heals a first answer that was too early.
+/// This bounds what a re-sync can do once the clock is set; the first answer of a boot is checked only by [`check_ntp_time`], so an attacker on the path at that moment still chooses the time above [`WALL_CLOCK_FLOOR_SECS`].
+///
+/// ```
+/// use juggler::sntp::{check_ntp_step, MAX_NTP_STEP_BACK};
+///
+/// let running = 1_800_000_000;
+/// assert_eq!(check_ntp_step(1_700_000_000, None), Ok(1_700_000_000));
+/// assert_eq!(check_ntp_step(running + 3_600, Some(running)), Ok(running + 3_600));
+/// assert!(check_ntp_step(running - MAX_NTP_STEP_BACK.as_secs(), Some(running)).is_ok());
+/// assert!(check_ntp_step(running - 86_400, Some(running)).is_err());
+/// ```
+pub fn check_ntp_step(answer_secs: u64, running: Option<u64>) -> Result<u64, ClockStepBack> {
+    match running {
+        Some(running_secs)
+            if answer_secs.saturating_add(MAX_NTP_STEP_BACK.as_secs()) < running_secs =>
+        {
+            Err(ClockStepBack {
+                answer_secs,
+                running_secs,
+            })
+        }
+        _ => Ok(answer_secs),
+    }
+}
+
+/// Experimental: API may change before 1.0.
+///
+/// The pause of a background sync after a set clock or after every address refused it: one hour.
+pub const SYNC_RESYNC_PERIOD: Duration = Duration::from_secs(3600);
+
+/// Experimental: API may change before 1.0.
+///
+/// The first pause of a background sync after a failed call; each further failure doubles it up to [`SYNC_RESYNC_PERIOD`].
+///
+/// It stays below the default health failure deadline (120 s), so a new image whose first sync failed gets another one before that deadline rolls it back.
+pub const SYNC_RETRY_FIRST: Duration = Duration::from_secs(60);
+
+/// Experimental: API may change before 1.0.
+///
+/// How one sync call of a background SNTP task ended, as [`SyncBackoff`] needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncOutcome {
+    /// The clock was set.
+    Set,
+    /// Every address of the server sent a kiss-of-death, which asks the client to stop using it.
+    Refused,
+    /// Any other failure, including a kiss-of-death from some addresses while others timed out or were never asked.
+    Failed,
+}
+
+/// Experimental: API may change before 1.0.
+///
+/// The pauses of a background SNTP sync: [`SYNC_RESYNC_PERIOD`] after a set clock or a [`SyncOutcome::Refused`], and a retry pause that starts at [`SYNC_RETRY_FIRST`] and doubles after each other failure.
+///
+/// ```
+/// use juggler::sntp::{SyncBackoff, SyncOutcome, SYNC_RESYNC_PERIOD, SYNC_RETRY_FIRST};
+///
+/// let mut backoff = SyncBackoff::new();
+/// assert_eq!(backoff.after(SyncOutcome::Failed), SYNC_RETRY_FIRST);
+/// assert_eq!(backoff.after(SyncOutcome::Refused), SYNC_RESYNC_PERIOD);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncBackoff {
+    retry: Duration,
+}
+
+impl SyncBackoff {
+    /// Experimental: API may change before 1.0.
+    ///
+    /// A backoff whose next failed call waits [`SYNC_RETRY_FIRST`].
+    pub const fn new() -> Self {
+        Self {
+            retry: SYNC_RETRY_FIRST,
+        }
+    }
+
+    /// Experimental: API may change before 1.0.
+    ///
+    /// The pause before the next call, after a call that ended with `outcome`; a set clock also resets the retry pause.
+    pub fn after(&mut self, outcome: SyncOutcome) -> Duration {
+        match outcome {
+            SyncOutcome::Set => {
+                self.retry = SYNC_RETRY_FIRST;
+                SYNC_RESYNC_PERIOD
+            }
+            SyncOutcome::Refused => SYNC_RESYNC_PERIOD,
+            SyncOutcome::Failed => {
+                let pause = self.retry;
+                self.retry = (self.retry * 2).min(SYNC_RESYNC_PERIOD);
+                pause
+            }
+        }
+    }
+}
+
+impl Default for SyncBackoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
     use alloc::string::ToString;
 
     fn ok(spec: &str) -> NtpServer<'_> {
         NtpServer::parse(spec).unwrap()
+    }
+
+    #[test]
+    fn a_failed_sync_retries_after_a_minute_and_doubles_up_to_the_resync_period() {
+        let mut backoff = SyncBackoff::new();
+        let pauses: alloc::vec::Vec<u64> = (0..8)
+            .map(|_| backoff.after(SyncOutcome::Failed).as_secs())
+            .collect();
+        assert_eq!(pauses, [60, 120, 240, 480, 960, 1920, 3600, 3600]);
+    }
+
+    #[test]
+    fn a_set_clock_waits_the_resync_period_and_resets_the_retry_pause() {
+        let mut backoff = SyncBackoff::new();
+        backoff.after(SyncOutcome::Failed);
+        backoff.after(SyncOutcome::Failed);
+        assert_eq!(backoff.after(SyncOutcome::Set), SYNC_RESYNC_PERIOD);
+        assert_eq!(backoff.after(SyncOutcome::Failed), SYNC_RETRY_FIRST);
+    }
+
+    #[test]
+    fn only_a_refusal_by_every_address_waits_the_resync_period() {
+        let mut backoff = SyncBackoff::new();
+        assert_eq!(backoff.after(SyncOutcome::Refused), SYNC_RESYNC_PERIOD);
+        assert_eq!(backoff.after(SyncOutcome::Failed), SYNC_RETRY_FIRST);
+    }
+
+    /// A new image whose first sync failed (for example timeouts before a kiss-of-death) must get a second sync before the default health failure deadline rolls it back.
+    #[cfg(feature = "ota")]
+    #[test]
+    fn a_failed_first_sync_leaves_time_for_another_before_the_health_deadline() {
+        let deadline = crate::ota::health::HealthConfig::default().failure_deadline;
+        let mut backoff = SyncBackoff::new();
+        assert!(backoff.after(SyncOutcome::Failed) < deadline);
     }
 
     #[test]
@@ -334,6 +507,48 @@ mod tests {
             })
         );
         assert!(check_ntp_time(0).is_err());
+    }
+
+    #[test]
+    fn the_first_answer_of_a_boot_is_not_limited_by_a_step() {
+        assert_eq!(
+            check_ntp_step(WALL_CLOCK_FLOOR_SECS, None),
+            Ok(WALL_CLOCK_FLOOR_SECS)
+        );
+    }
+
+    #[test]
+    fn a_re_sync_may_step_back_within_the_slack_and_forward_any_amount() {
+        let running = WALL_CLOCK_FLOOR_SECS + 86_400;
+        let slack = MAX_NTP_STEP_BACK.as_secs();
+        assert_eq!(check_ntp_step(running, Some(running)), Ok(running));
+        assert_eq!(
+            check_ntp_step(running - slack, Some(running)),
+            Ok(running - slack)
+        );
+        assert_eq!(
+            check_ntp_step(running + 365 * 86_400, Some(running)),
+            Ok(running + 365 * 86_400)
+        );
+    }
+
+    #[test]
+    fn a_re_sync_that_pushes_the_clock_back_is_refused() {
+        let running = WALL_CLOCK_FLOOR_SECS + 86_400;
+        let slack = MAX_NTP_STEP_BACK.as_secs();
+        for answer in [running - slack - 1, running - 86_400, WALL_CLOCK_FLOOR_SECS] {
+            let refused = check_ntp_step(answer, Some(running)).unwrap_err();
+            assert_eq!(
+                refused,
+                ClockStepBack {
+                    answer_secs: answer,
+                    running_secs: running
+                }
+            );
+            assert!(refused
+                .to_string()
+                .contains(&format!("{} s behind", running - answer)));
+        }
     }
 
     #[test]

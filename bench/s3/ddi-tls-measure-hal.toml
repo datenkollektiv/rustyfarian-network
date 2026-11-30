@@ -1,0 +1,79 @@
+# TLS heap and stack measurement (ADR 028, "Heap for `mqtts://`") on the S3 DevKit, esp-hal tier: hal_esp32s3_ddi_tls_measure.
+# The image is the body of `hal_esp32s3_ddi_tls` with the bench-only feature `bench-heap-stats`: a heap and main-stack watermark, a 5 s sampler
+# and a numbered QoS 0 publish stream (crates/rustyfarian-esp-hal-network/examples/common/measure.rs lists the log formats).
+# The steps follow `s3/ddi-tls-hal` and add the numbers the runbook records: the boot marks, the TLS handshake durations,
+# the idle heap with mqtts:// up before the update, the summary before the restart that applies it, and the new image's idle heap.
+# The ESP-IDF tier has no S3 image, so there is no S3 twin of `c3/ddi-tls-measure-idf`.
+# No host steps, so the remote bench can run it; the host side and the build variables are those of `s3/ddi-tls-hal`,
+# with the example name changed; bench/runbook/ddi-tls-measure.md is the order of the runs.
+#   just ddi-bundle hal_esp32s3_ddi_tls_measure "$V"; just ddi-publish hal_esp32s3_ddi_tls_measure "$V"; just ddi-target-reset
+#   FIRMWARE_VERSION=1.0.0 just pi-submit s3 hal_esp32s3_ddi_tls_measure --check ddi-tls-measure-hal --wait
+#   once the start line is up, from a second terminal: just ddi-assign hal_esp32s3_ddi_tls_measure "$V"
+# The publish stream runs at the default MEASURE_PUBLISH_MS (250).
+# The clock comes from `NTP_SERVER` (default pool.ntp.org); a first SNTP call that fails is a FAIL here.
+# The rejects are those of `s3/ddi-tls-hal`, with the `reject_core` alternatives of the bench family added.
+examples = ["hal_esp32s3_ddi_tls_measure"]
+
+[[step]]
+say = "The measurement image starts on s3-devkit, logging its boot marks before Wi-Fi, with an https:// base URL and the mqtts:// nudge"
+arm = false       # printed during the reset, before the step
+expect = ['\[measure\] phase=boot heap_free=(?P<boot_heap_free>\d+) heap_min=(?P<boot_heap_min>\d+) heap_size=(?P<heap_size>\d+) stack_min=(?P<boot_stack_min>\d+) stack_size=(?P<stack_size>\d+)', 'DDI example 1\.0\.0 starting on s3-devkit \(esp32s3\): .*mqtt=mqtts://\S+ .*base_url=https://']
+reject = '\[app\] refusing to start|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 60
+
+[[step]]
+say = "Check the signal of the joined AP (warns below -75 dBm)"
+expect = 'link up #1(?! .*rssi -(7[6-9]|[89]\d) dBm)'
+reject = 'rssi -(7[6-9]|[89]\d) dBm|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 90
+optional = true
+arm = false
+
+[[step]]
+say = "The SNTP helper sets the wall clock before the first TLS connect, then the nudge topic is registered"
+arm = false
+expect = ['\[sntp\] wall clock set to \d+ from \S+', '\[app\] nudge topic \S+ registered']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|\[sntp\] wall clock not set|TLS connects wait for the wall clock|\[mqtt\] mqtts:// attempt skipped|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 120     # Wi-Fi may take up to 60 s, then the clock
+
+[[step]]
+say = "The first MQTT session logs its TLS handshake duration (the first DDI poll's handshake runs in another task, so the runbook reads it from the job log)"
+arm = false
+expect = '\[mqtt\] TLS handshake with \S+ done \(.*\) in (?P<mqtt_handshake_ms>\d+) ms'
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 120
+
+[[step]]
+say = "With mqtts:// up and before the update, the sampler logs the idle heap and the stack minimum (assign the update only after this line)"
+arm = false
+expect = '\[measure\] phase=mqtts-up t=\d+ heap_free=(?P<idle_heap_free>\d+) heap_min=(?P<idle_heap_min>\d+) stack_min=(?P<idle_stack_min>\d+) mqtt=true'
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 60      # the sampler repeats every 5 s
+
+[[step]]
+say = "The pre-assigned update is admitted, downloaded over https:// and activated, and the summary logs the heap and stack minimums before the restart"
+arm = false
+expect = ['\[ota\] deployment \d+ admitted: version (?P<next_v>\d+\.\d+\.\d+)', 'DDI download from https://', '\[ota\] DDI TLS: handshake with \S+ done \(.*\) in (?P<download_handshake_ms>\d+) ms', '\[ota\] action \d+: boot slot selected; restarting in \d+ ms', '\[measure\] summary heap_min=(?P<summary_heap_min>\d+) heap_size=\d+ stack_min=(?P<summary_stack_min>\d+) stack_size=\d+ published=\d+ publish_failed=(?P<publish_failed>\d+)']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 600
+
+[[step]]
+say = "The update boots, its boot marks come before the clock, it turns healthy with mqtts:// up, and its verdict is delivered"
+arm = false
+expect = ['\[measure\] phase=boot heap_free=(?P<new_boot_heap_free>\d+) heap_min=(?P<new_boot_heap_min>\d+) heap_size=\d+ stack_min=(?P<new_boot_stack_min>\d+) stack_size=\d+', 'DDI example (?P=next_v) starting on s3-devkit', '\[sntp\] wall clock set to \d+ from \S+', '\[ota\] image (?P=next_v) is healthy; the slot is marked valid', '\[ota\] verdict for action \d+ delivered; the action is closed']
+reject = 'refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 240
+
+[[step]]
+say = "The updated image logs its idle heap with mqtts:// up"
+arm = false
+expect = '\[measure\] phase=mqtts-up t=\d+ heap_free=(?P<after_heap_free>\d+) heap_min=(?P<after_heap_min>\d+) stack_min=(?P<after_stack_min>\d+) mqtt=true'
+reject = 'mqtt connected false|admitted: version|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 60      # the sampler repeats every 5 s
+
+[[step]]
+say = "The update keeps running: the status line shows mqtts:// connected and the free heap"
+arm = false
+expect = '\[app\] DDI: .*mqtt connected true, .*heap free \d+ B'
+reject = 'mqtt connected false|admitted: version|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 60      # the status line repeats every 30 s

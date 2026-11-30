@@ -1,0 +1,51 @@
+# MQTT over a squeezed upload window, the integrity run of the TLS heap and stack measurement (ADR 028, "Heap for `mqtts://`"), esp-hal tier on the C3 Super Mini.
+# Built with MEASURE_PUBLISH_MS=10 and MQTTS_PORT=8445 (the shell variables of the build, the check cannot set them; bench/runbook/ddi-tls-measure.md):
+# the image publishes QoS 0 every 10 ms on bench-measure/<client-id>/seq and connects through `just mqtts-squeeze`, which listens on 8445,
+# stops reading from the device for 8 s every 30 s and forwards the TLS bytes unread to the broker's TLS listener on 8448.
+# The window (180 s) judges the device's session through the stalls: no panic, no reboot, no interrupted TLS write, no transport stall.
+# The update comes after the window, so its reboot cannot land inside it: assign it once the `▶` line of the admission step is printed.
+# Reconnects are allowed here and read from the log afterwards (runbook part b), and publish refusals are counted by the image, not rejected.
+# The broker side is judged with `just mqtt-seq-check --duration 600` and `just mosquitto-report` (the runbook).
+# No host steps, so the remote bench can run it; the remote run is unattended, with no probe or run.
+examples = ["hal_c3_ddi_tls_measure"]
+
+[[step]]
+say = "The integrity image starts on c3-supermini, with an https:// base URL and an mqtts:// nudge on the relay port 8445"
+arm = false       # printed during the reset, before the step
+expect = 'DDI example 1\.0\.0 starting on c3-supermini \(esp32c3\): .*mqtt=mqtts://\S+:8445 .*base_url=https://'
+reject = '\[app\] refusing to start|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 60
+
+[[step]]
+say = "The SNTP helper sets the wall clock, the nudge topic is registered, the 10 ms publish stream starts (a guard against a build without MEASURE_PUBLISH_MS=10), and the session's TLS handshake through the relay is logged"
+arm = false
+expect = ['\[sntp\] wall clock set to \d+ from \S+', '\[app\] nudge topic \S+ registered', '\[measure\] publish stream on bench-measure/\S+/seq every 10 ms, boot=[0-9a-f]{8}', '\[mqtt\] TLS handshake with \S+ done \(.*\) in (?P<squeeze_handshake_ms>\d+) ms']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|\[sntp\] wall clock not set|TLS connects wait for the wall clock|\[mqtt\] mqtts:// attempt skipped|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 180     # Wi-Fi may take up to 60 s, then the clock and the handshake
+
+[[step]]
+say = "For 180 s the squeezed session publishes and stays up: no panic, reboot, interrupted TLS write or transport stall"
+duration = 180
+arm = false       # the window starts as soon as the handshake is logged
+reject = 'PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x|tls write interrupted|TRANSPORT_STALLED|transport stalled|MbedtlsError\(-32512|DDI TLS not started|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|\[app\] refusing to start|mqtt://'
+
+[[step]]
+say = "The pre-assigned update is admitted, downloaded over https://, activated, and the summary logs the heap, stack and publish counts before the restart"
+arm = false
+expect = ['\[ota\] deployment \d+ admitted: version (?P<next_v>\d+\.\d+\.\d+)', 'DDI download from https://', '\[ota\] action \d+: boot slot selected; restarting in \d+ ms', '\[measure\] summary heap_min=(?P<summary_heap_min>\d+) heap_size=\d+ stack_min=(?P<summary_stack_min>\d+) stack_size=\d+ published=(?P<published>\d+) publish_failed=(?P<publish_failed>\d+)']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 600
+
+[[step]]
+say = "The update boots, sets its clock again, turns healthy with mqtts:// up on the relay port, and its verdict is delivered"
+arm = false
+expect = ['DDI example (?P=next_v) starting on c3-supermini', '\[sntp\] wall clock set to \d+ from \S+', '\[ota\] image (?P=next_v) is healthy; the slot is marked valid', '\[ota\] verdict for action \d+ delivered; the action is closed']
+reject = 'refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 240
+
+[[step]]
+say = "The updated image logs its idle heap with mqtts:// up"
+arm = false
+expect = '\[measure\] phase=mqtts-up t=\d+ heap_free=\d+ heap_min=\d+ stack_min=\d+ mqtt=true'
+reject = 'mqtt connected false|admitted: version|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 60      # the sampler repeats every 5 s

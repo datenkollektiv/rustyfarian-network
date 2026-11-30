@@ -1011,12 +1011,14 @@ async fn serve_tls(
             }
         };
     let mut stream = MqttTlsStream::new(tls_session);
+    let handshake_started = Instant::now();
     match with_timeout(config.connection_timeout, stream.handshake()).await {
         Ok(Ok(())) => {
             log::info!(
-                "[mqtt] TLS handshake with {} done ({:?})",
+                "[mqtt] TLS handshake with {} done ({:?}) in {} ms",
                 host,
-                stream.tls_version()
+                stream.tls_version(),
+                handshake_started.elapsed().as_millis()
             );
         }
         Ok(Err(error)) => {

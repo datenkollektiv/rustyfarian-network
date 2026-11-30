@@ -4,9 +4,9 @@ The fleet backend chose a profile of the Eclipse hawkBit DDI API v1 as its devic
 The device polls over HTTP with a per-device `Authorization: TargetToken <token>` header, and an optional MQTT nudge wakes it early.
 The profile is fleet DDI profile 0.4.0, frozen on 2026-11-21.
 A change to its hashed region (§1 to §6, the §7 pass criteria and the declared divergences) is a MINOR bump, and the fleet relays every bump here.
-Status: the ESP-IDF client serves HTTPS with one compiled-in trust anchor (device code compiled and linted on 2026-11-27, not run on hardware), the esp-hal client serves HTTPS too since its TLS session passed the acceptance on 2026-11-29 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md)), and this transient doc is archived when the feature closes.
+Status: the ESP-IDF client serves HTTPS with one compiled-in trust anchor (an update over `https://` passed on C3 and C6 on 2026-12-01), the esp-hal client serves HTTPS too since its TLS session passed the acceptance on 2026-11-29 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md)), and this transient doc is archived when the feature closes.
 On 2026-11-28 the maintainer decided that esp-hal HTTPS and the `mqtts://` nudge with the compiled-in CA both ship in 0.9.0 on both tiers, so 0.9.0 ships DDI over HTTPS on both tiers.
-Both items are in scope for 0.9.0 and still open: esp-hal `https://` is accepted on C3, C6 and S3 (2026-11-29) but its release images are not done, and its SNTP example helper (E3a) passed the bench on C3, C6 and S3 (2026-11-30), and `mqtts://` is implemented on ESP-IDF (not run on hardware) and on esp-hal (S3b, 2026-11-30, not run on hardware).
+Both items are in scope for 0.9.0: the `ddi-tls` bench checks passed an update over `https://` with the `mqtts://` nudge on both tiers (esp-hal on C3, C6 and S3, ESP-IDF on C3 and C6, 2026-12-01), and the SNTP example helper (E3a) passed on C3, C6 and S3 (2026-11-30); the full operator chain over HTTPS (B4) and the stack and heap measurements (S4) were done on 2026-12-01 ([runbook Results](../../bench/runbook/ddi-tls-measure.md#results)); the full operator chain over HTTPS (B4) is still open.
 
 2026-11-29, decided by the maintainer:
 
@@ -120,7 +120,7 @@ Consumer code that targets both tiers must allow for them.
 - Feedback still carries no timestamp, and a `Retry-After` date is still ignored (a delay in seconds still applies).
 - TLS is Mbed TLS (`mbedtls-rs`, ADR 028): `https://` needs a trust anchor (`DdiTransportConfig::with_trust_anchor`, else `NoTrustAnchor`) and a wall clock set by the app before the connect (else `ClockNotSet`).
 - `http://` works only under `ota-ddi-insecure-http`, and the `hal_c3_ddi` and `hal_c6_ddi` lab images use it until this tier has a time source (SNTP, E3a).
-- The release images `hal_*_ddi_tls` (E3) are still open.
+- The release images `hal_c3_ddi_tls`, `hal_c6_ddi_tls` and `hal_esp32s3_ddi_tls` (E3) passed the bench checks `{c3,c6,s3}/ddi-tls-hal` on 2026-12-01: `https://` only, the `mqtts://` nudge, the wall clock from the SNTP helper, and a 136 KiB heap (64 KiB of it in reclaimed RAM), the ADR 028 estimate until S4.
 - 2026-11-28: the esp-hal TLS session is in scope for 0.9.0, and `https://` stays refused until it lands.
 - 2026-11-29: the TLS session passed the hardware acceptance on C3, C6 and S3, and `plan::TLS_AVAILABLE` is `true`, so `https://` is no longer refused.
 - 2026-11-29 (S4): over `https://` the esp-hal transport runs one TLS session at a time, so a poll that starts while a download holds it fails at once with `ServerUnreachable` and sends nothing.
@@ -128,7 +128,9 @@ Consumer code that targets both tiers must allow for them.
 - 2026-11-29 (S4): after a failed attempt that turned a request away, the runner rings the nudge bell, so the refused poll is retried in the retry wait, no sooner than 10 s after the last poll started.
 - 2026-11-29 (S4): on esp-hal over `https://`, a cancel sent during a download that then succeeds is seen only after the reboot, and the new image rejects it as too late (`rejected`); the ESP-IDF tier acknowledges it during the download.
 - 2026-11-29 (S4): a cancel sent during a failed attempt is still acknowledged, by the early poll in the retry wait.
-- The ESP-IDF tier is unchanged and still opens a second TLS session for a poll during a download.
+- 2026-12-01: the ESP-IDF tier runs one DDI TLS session at a time too (`ota/ddi/slot.rs`), so the rule above holds on both tiers, and a poll that finds a download holding the session is refused with `ServerUnreachable` and logged `DDI request to … deferred: the download holds the TLS session`.
+  The earlier line that the ESP-IDF tier still opens a second session is superseded; a C3 run with `mqtts://` up had failed a poll's handshake with `-0x2700` while three sessions were open.
+- 2026-12-01: the ESP-IDF tier matches esp-hal on a cancel during a download, so a cancel sent during a download that then succeeds is seen only after the reboot (`rejected`); the ESP-IDF acknowledgement during the download, noted on 2026-11-29, is superseded.
 - Everything before the TLS session is in place: `DdiTransportConfig::with_trust_anchor` is accepted, and every request and download passes the clock gate before its connect.
 - `DdiHandle::stack_high_water` always returns `None` for both marks, since the worker and the download share one task.
 - `ota-ddi` turns on `embassy-net` DNS and raises `wifi::STA_SOCKET_COUNT`, so firmware that sizes `StackResources` by hand must use the constant.
@@ -138,11 +140,14 @@ Consumer code that targets both tiers must allow for them.
 - 2026-11-30 (S3b): `MqttConfig::tls_heap_reserve` defaults to 36 KiB on esp-hal, where each `mqtts://` attempt checks the free heap before the TCP connect and right before the session allocates, and to 0 on ESP-IDF, which has no check by default; on both it reads the free heap and reserves nothing.
 - 2026-11-30 (S3b): an interrupted TLS write ends the esp-hal `mqtts://` session (logged `tls write interrupted`), and the runner reconnects at the normal pace; this library adds no such latch on ESP-IDF, where esp-mqtt owns the TLS session.
 - 2026-11-30 (E3a): the esp-hal tier has an SNTP example helper (`examples/common/sntp.rs`, `sntpc` 0.11 over `sntpc-net-embassy` 0.11) that sets the wall clock with `tls::set_wall_clock` from the build-time `NTP_SERVER` (default `pool.ntp.org`).
-- The SNTP helper is an example, not library API, so both tiers keep the app owning SNTP, as the ESP-IDF examples do with esp-idf-svc `EspSntp`; the `hal_*_ddi_tls` images (E3) are still open.
+- The SNTP helper is an example, not library API, so both tiers keep the app owning SNTP, as the ESP-IDF examples do with esp-idf-svc `EspSntp`; the `hal_*_ddi_tls` images (E3) call it and retry every 60 s in the background until the clock is set.
 - 2026-11-30 (E3a, bench): `c3/sntp`, `c6/sntp` and `s3/sntp` (images `hal_c3_sntp`, `hal_c6_sntp` and `hal_esp32s3_sntp`) passed on the remote bench at git revision 2e0569a, with the default server `pool.ntp.org`.
 - 2026-11-30 (E3a, bench): the run clears G13 for the default server, because the IoT network reaches `pool.ntp.org` on UDP 123, so the lab NTP server is not needed.
-- 2026-11-30 (E3a, after the bench run): a code review changed the helper so that retries rotate through up to four resolved addresses, with `smoltcp` `dns-max-result-count-4` set through a `smoltcp` =0.13.1 dev-dependency of the hal crate, and a failed attempt logs the address it asked.
+- 2026-11-30 (E3a, after the bench run): a code review changed the helper so that retries rotate through up to four resolved addresses, with `smoltcp` `dns-max-result-count-4` set through a `smoltcp` =0.13.1 dev-dependency of the hal crate (since E3b on the C3, C6 and S3 target triples only, like `sntpc`), and a failed attempt logs the address it asked.
 - 2026-11-30 (E3a, after the bench run): `juggler::sntp::WALL_CLOCK_CEILING_SECS` (2_085_978_496, 2036-02-07T06:28:16Z) now bounds `check_ntp_time`, because `sntpc` 0.11 moves a pre-1970 transmit timestamp into the next NTP era; the helper and every `juggler::sntp` client must move the ceiling before 2036, and the rerun of the three SNTP checks on hardware is owed.
+- 2026-11-30 (E3b): a kiss-of-death drops that address for the rest of the call and the next attempt asks the next one, and the helper docs name the one panic left, `UdpSocket::new` on a stack with no free socket slot.
+- 2026-12-01 (E3c, maintainer): a new image that gets no NTP answer before the health failure deadline stays rolled back on both tiers, because the health predicate needs the `mqtts://` session and a clockless image can do no TLS; the examples document it.
+- 2026-12-01 (E3c, maintainer): the esp-hal helper re-syncs hourly like ESP-IDF's `EspSntp` (`set_clock_and_keep_syncing`), retries after 60 s doubling up to an hour, waits the hour after a kiss-of-death, and `NTP_SERVER` is parsed before the boot is recorded.
 - 2026-11-30 (S3b): an image that runs `mqtts://` and DDI `https://` together needs a heap for two TLS sessions, planned at about 136 KiB on the C3 and S3; the 104 KiB heap of `hal_c3_ddi` is predicted to fail DDI requests while MQTT is up, and the heap policy is open until S4 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md) Blockers).
 
 ### Undelivered `rolled_back` report
@@ -362,7 +367,7 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - After 3 consecutive 401 answers to feedback, retries stop for that action until a poll is not a 401; the verdict is kept and it logs once.
 - The bounded feedback encoder sends at most 10 details of 256 characters.
 - `details[0]` carries the `FailReason` string; `version_invalid` is 1005, `download_failed` status 0 is 1001, and `insufficient_space` is 1003.
-- Thread stack defaults were chosen after measuring an mbedTLS handshake (`StackMarks`), and `DdiStacks` is 16 KiB each, provisional until S4.
+- Thread stack defaults were chosen after measuring an mbedTLS handshake (`DdiStackMarks`), and `DdiStacks` is 16 KiB each, provisional until S4.
 
 **configData.**
 
@@ -382,7 +387,8 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - The first round's DDI transport is blocking on ESP-IDF, and the esp-hal round lands the same names as `async fn` and revisits the blocking choice (ADR 027).
 - No reusable, exported HTTP client (`README.md:35-37`).
 - Image signature verification is out of scope (device-repo work), so sha256 detects corruption only.
-- Residual clock risk: unauthenticated SNTP can still be pushed back to any time after the build date, so the build-time floor is not a hard guarantee.
+- Residual clock risk: the clock floor is the fixed 2024-01-01 constant (`WALL_CLOCK_FLOOR_SECS`), not the build date, and SNTP is unauthenticated.
+  Since 2026-12-02 the esp-hal SNTP helper refuses a re-sync that steps the clock back more than 5 s, but the first answer of a boot is unauthenticated, and the ESP-IDF tier's re-syncs are not bounded.
 - Plaintext NVS for the token is a lab-board build only, and a release image keeps it in encrypted storage that the device repo's image provides (profile 0.4.0 §2).
 - Release images must not raise `CONFIG_LOG_MAXIMUM_LEVEL` above INFO, enable `CONFIG_MBEDTLS_DEBUG`, write a core dump to UART or run a panic GDB stub.
 
@@ -391,24 +397,42 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - [x] esp-hal TLS stack choice: `mbedtls-rs` 0.4.0 pinned, was 0.3.0 ([ADR 028](../adr/028-esp-hal-ddi-tls-stack.md)); `embedded-tls` 0.19.0 lacks `basicConstraints` checks and `rustls` cannot build for the C3.
 - [ ] When the esp-hal TLS session starts: the blockers in ADR 028 (libc symbols, heap, RNG adapter, generic socket I/O) need the ESP toolchain, the session code and hardware; the C build of Mbed TLS is closed (2026-11-28).
   - 2026-11-28: in scope for 0.9.0; not implemented yet.
-  - 2026-11-29: the libc symbols and the RNG blockers are closed: Mbed TLS links on C3, C6 and S3 without a libc shim, and the link probe (bench check `tls-link`) passed on all three chips (ADR 028 "Link check"); the heap, the generic socket I/O, the wall-clock hook and the session remain.
+  - 2026-11-29: the libc symbols and the RNG blockers are closed: Mbed TLS links on C3, C6 and S3 without a libc shim, and the link probe (bench check `tls-link`, removed 2026-12-01 in T28) passed on all three chips (ADR 028 "Link check"); the heap, the generic socket I/O, the wall-clock hook and the session remain.
 - [ ] Does the profile accept `clock_not_set` as `details[0]` of a 1001 after a download that only ever failed the clock gate, or must it read `server_unreachable`? Not yet relayed to the fleet.
-- [ ] `mqtts://` with the compiled-in CA for the nudge: ESP-IDF done, esp-hal open.
+- [x] `mqtts://` with the compiled-in CA for the nudge: done on both tiers, accepted on C3, C6 and S3 (2026-12-01).
   - 2026-11-28: in scope for 0.9.0 on both tiers, through esp-mqtt on ESP-IDF and as a TLS session under `minimq`'s socket on esp-hal, after the esp-hal HTTPS session exists.
   - 2026-11-29 (D8): the CA is set with `MqttBuilder::with_trust_anchor` on both tiers, `mqtts://` only with an anchor set, behind the `mqtt-tls` feature.
   - 2026-11-29 (S3): ESP-IDF implemented, not run on hardware, with `MqttBuilder::with_trust_anchor` behind `mqtt-tls = ["mqtt"]` connecting `mqtts://` only.
   - 2026-11-29 (S3): `idf_c3_ddi_tls` and `idf_c6_ddi_tls` open the nudge with the compiled-in CA on `MQTTS_PORT` (default 8883); the hardware run needs the bench broker's mqtts listener (L5) and the router rule for TCP 8883 (G11).
   - 2026-11-29 (S3): the esp-hal `with_trust_anchor` is a stub that refuses with `MqttError::TlsUnavailable` until S3b, a tier-parity gap under ADR 022.
   - 2026-11-30 (S3b): the esp-hal `with_trust_anchor` is implemented: `mqtt-tls = ["mqtt", "tls"]` opens `mqtts://` only, with one Mbed TLS session per connection, and the stub is gone.
-    Not run on hardware; no image sets `Nudge::Tls` yet (the release images follow in E3), so the first mqtts run needs an image that does, the broker's mqtts listener (L5), the router rule for TCP 8883 (G11) and a wall clock.
+    Not run on hardware; the `hal_*_ddi_tls` images (E3) set `Nudge::Tls`, and their first mqtts run needs an image that does, the broker's mqtts listener (L5), the router rule for TCP 8883 (G11) and a wall clock.
     The unsupported-combination and gap rows are under [esp-hal tier gaps](#esp-hal-tier-gaps-adr-022).
-  - 2026-11-30 (hardware acceptance on the remote bench): the dedicated images `{hal,idf}_{c3,c6,esp32s3}_mqtts_acceptance` and the bench checks `mqtts-acceptance` (lab broker TLS listener 8448, `valid-ip` leaf) and `mqtts-refusal` (8449, `wrong-ca` leaf) exist for C3, C6 and S3 on both tiers; not run yet.
+  - 2026-11-30 (hardware acceptance on the remote bench): the dedicated images `{hal,idf}_{c3,c6,esp32s3}_mqtts_acceptance` and the bench checks `mqtts-acceptance` (lab broker TLS listener 8448, `valid-ip` leaf) and `mqtts-refusal` (8449, `wrong-ca` leaf) exist for C3, C6 and S3 on both tiers; run 2026-12-01, below.
     The host preparation (lab CA, `LOCAL_MQTT_TLS=1 just mosquitto up`, build variables) and the `just pi-submit` commands are in the check headers under `bench/<board>/`.
+  - 2026-12-01 (B7): all 12 `mqtts-acceptance` and `mqtts-refusal` checks passed on the remote bench at git revision `d53231e` with no modified tracked files, covering C3, C6 and S3 on both tiers.
+    The `mqtts-acceptance` check covers the unset-clock gate (`clock-gate`), the verified connect (`mqtts-connect`), 20 QoS 1 round trips, each delivered exactly once and in order (`roundtrip-20`), and a large payload (`large-payload`).
+    The `mqtts-refusal` check presents a broker leaf from another CA, which is refused with `not_trusted` on esp-hal or `mbedtls_ssl_handshake returned -0x2700` on ESP-IDF, and the session never connects.
+    Reconnects, a constrained TCP send window and concurrent HTTPS OTA stay with slice S4.
+
+    | Board | Tier | Acceptance (`mqtts-acceptance`) | Refusal (`mqtts-refusal`) | Free heap (acceptance idle) |
+    |-------|------|---------------------------------|---------------------------|-----------------------------|
+    | C3 | esp-hal | 6/6 | 4/4 | 32,700 B |
+    | C3 | ESP-IDF | 6/6 | 4/4 | 112,676 B (minimum since boot 88,800 B) |
+    | C6 | esp-hal | 6/6 | 4/4 | 59,176 B |
+    | C6 | ESP-IDF | 6/6 | 4/4 | 217,932 B (minimum 194,700 B) |
+    | S3 | esp-hal | 6/6 | 4/4 | 32,640 B |
+    | S3 | ESP-IDF | 6/6 | 4/4 | 184,768 B (minimum 163,988 B) |
+
+    The 12 run logs are under `bench/<board>/logs/` on the operator's machine (git-ignored), named `{hal,idf}_{c3,c6,esp32s3}_mqtts_acceptance-20261201-<HHMMSS>.log`, with the refusal run as the earlier file of each pair.
 - [ ] Should the ESP-IDF transport report a failed TLS handshake apart from an unreachable server? `esp_http_client` returns `ESP_ERR_HTTP_CONNECT` for both.
-- [ ] Heap headroom with one HTTPS and one MQTTS session on C3 and C6 (hardware measurement); over plain HTTP the esp-hal C3 kept about 17 KB of its 72 KiB heap free during downloads.
+- [x] Heap headroom with one HTTPS and one MQTTS session on C3 and C6 (hardware measurement, done 2026-12-01); over plain HTTP the esp-hal C3 kept about 17 KB of its 72 KiB heap free during downloads.
   - 2026-11-28: still unmeasured; up to three TLS sessions (request, download, MQTT) would share the about 17 KB free of the 72 KiB heap in `hal_c3_ddi` that plain HTTP left, and whether they are serialised is decided with the measurement (slice S4).
   - 2026-11-29 (S4): decided, the esp-hal transport serialises its DDI TLS sessions to one at a time; the rerun on C3, C6 and S3 passed the same day, each with three polls deferred during a slowed download, MQTT connected and about 24 KB heap free on the C3 and S3.
-- [ ] Worker and reporter stack defaults under TLS (after measurement); `DdiStacks` stays at 16 KiB each, unmeasured with the real handshake of this round.
+  - 2026-12-01: the ESP-IDF tier serialises its DDI TLS sessions as well, and the heap figures of the TLS round below are the measurement of that rule with `mqtts://` up.
+  - 2026-12-01, measured on the remote bench with `mqtts://` up: esp-hal C3 heap minimum 19,684 B (repeat run 19,664 B), C6 16,904 B, of a 139,264 B heap; ESP-IDF C3 32,160 B, C6 137,360 B during the download; the full table is in the [runbook Results](../../bench/runbook/ddi-tls-measure.md#results).
+- [x] Worker and download stack defaults under TLS (measured 2026-12-01); `DdiStacks` stays at 16 KiB each, no change needed.
+  - 2026-12-01, measured with the real handshake on ESP-IDF C3 and C6: the download stack kept 6,624 to 6,752 B free of 16 KiB and the worker stack 9,984 to 10,268 B free, so the defaults stay.
 - [x] esp-hal chip check: slot activation does not check the image header chip, so the DDI download forces `ImageChip::from_target(TARGET_CHIP)` before any flash write.
 - [x] Name and wire code of the clock-not-set error: no wire code (profile §1, §4); the name is the library's choice when S2 lands, after T14 makes `OtaError` `#[non_exhaustive]`.
 - [x] The fleet operator confirmed the downgrade marker rule (`downgrade=allowed`) in profile draft 0.3.0.
@@ -496,7 +520,23 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - [x] TLS round, S5 C toolchain for `mbedtls-rs-sys`: esp-clang, CMake and `make` on the build path; `mbedtls-rs` 0.4.0 builds for C3, C6 and S3 on macOS arm64 (`just check-ota-ddi-hal`, `just clippy-ota-ddi-hal` and `just build-example hal_c3_ddi` pass, 2026-11-28); classic ESP32 not built, CI run on GitHub not yet seen
 - [ ] TLS round, `mqtts://` nudge with the compiled-in CA
   - 2026-11-28: in scope for 0.9.0 on both tiers; not started.
-- [ ] TLS round, S4: worker and download stack and heap headroom measured under TLS on C3 and C6 (hardware, not done)
+- [x] TLS round, S4: worker and download stack and heap headroom measured under TLS on C3 and C6 (hardware, done 2026-12-01)
+  - 2026-12-01 (E3, B4, B6): `c3/ddi-tls-hal`, `c3/ddi-tls-idf`, `c6/ddi-tls-hal`, `c6/ddi-tls-idf` and `s3/ddi-tls-hal` passed 6/6 on the remote bench (041c37f plus the uncommitted E3 tree, update over `https://`, `mqtts://` nudge, logs `tmp/ddi-tls-*-20261201-*.log` on the operator's machine).
+    - Heap free after the update with `mqtts://` up: esp-hal C3 56,748 B, C6 54,552 B, S3 56,688 B (136 KiB heaps); ESP-IDF C3 94,196 B, C6 199,452 B.
+    - Lowest status line seen during an esp-hal download: C6 26,560 B, S3 30,344 B; a 30 s sample, not the minimum; the measured minimums of 2026-12-01 are in the part (a) bullet below.
+    - ESP-IDF worker stack min free: C3 10,020 B, C6 9,992 B.
+    - The ESP-IDF update images leave little of the 1,966,080-byte OTA slot: C3 1,880,624 B, C6 1,964,848 B (1,232 B spare); `just ddi-bundle` refuses an image that no longer fits.
+    - 2026-12-01: `partitions.ota.csv` grows both OTA slots to 2,031,616 B (1.9375 MiB; `ota_1` moves to `0x210000`), so with the bench inputs `idf_c6_ddi_tls` is 1,972,096 B (59,520 B spare) and `idf_c3_ddi_tls` 1,887,760 B (143,856 B spare); a partition table cannot change over OTA, so a board needs one serial flash of the new layout before its next OTA.
+    - 2026-12-01: the open risk above that the ESP-IDF C6 OTA image barely fits its slot is resolved by the slot growth (`idf_c6_ddi_tls` at 1,972,096 B in 2,031,616 B).
+    - Runs lost to leftover bench state (records an earlier job left in `nvs`, a 1005 report deleted with its target before delivery) are not failures of the images; bench runbook `ddi-tls.md` covers them.
+    - 2026-12-01 (part a, measure): the measurement ran on esp-hal C3, C6 and S3 (`hal_*_ddi_tls_measure`) and on ESP-IDF C3 and C6 (`idf_*_ddi_tls`), all passing; the full figures are in the Results table of [`bench/runbook/ddi-tls-measure.md`](../../bench/runbook/ddi-tls-measure.md#results), and the key ones are:
+      - esp-hal heap 139,264 B; minimum free heap during the update C3 19,684 B (repeat run 19,664 B), C6 16,904 B, S3 19,860 B; idle with `mqtts://` up 54,536 to 56,856 B free.
+      - esp-hal main stack minimum free: C3 116,116 of 137,336 B, C6 217,116 of 238,352 B, S3 131,432 of 153,096 B.
+      - MQTT TLS handshake: C3 1,104 ms, C6 1,878 ms, S3 2,478 ms (esp-hal); ESP-IDF connect to connected C3 1,560 ms, C6 660 ms; all below the 5 s `connection_timeout`.
+      - ESP-IDF after the one-session fix: heap minimum free during the download C3 32,160 B, C6 137,360 B; download stack minimum free C3 6,752 B, C6 6,624 B of 16 KiB; worker stack minimum free C3 10,268 B, C6 9,984 B; main stack about 28 KB free.
+      - Every run logged a deferred poll during the download (`deferred: the download holds the TLS session`), and no `-0x2700` recurred.
+    - 2026-12-01 (part b, squeeze integrity run, esp-hal C3 and S3): through `just mqtts-squeeze` (8 s read stalls every 30 s) with a 10 ms QoS 0 publish stream, the squeezed boot received 13,538 payloads on C3 and 14,847 on S3, contiguous, with 0 missing, 0 duplicates, 0 out-of-order, 0 corrupt, 0 broker protocol errors, 0 reconnects and 0 `tls write interrupted`; refused publishes during the stalls were 1,891 on C3 and 1,440 on S3, and the updates stayed healthy.
+    - 2026-12-01 (measure, C3 ESP-IDF, first run on the old slot layout): `c3/ddi-tls-measure-idf` passed 7/7 with heap minimum 34,332 B during the download; the run on the grown slots is in the figures above.
 - [ ] TLS round, HTTPS acceptance list on hardware: wrong CA, wrong host name, expired certificate, failed clock check and foreign-origin link each fail closed with no `http://` connection (not run)
   - 2026-11-29 (R1): the bench uses its own bench CA from `just ddi-lab-ca` with address SANs, kept under `tmp/`, never committed; the fleet brief is a fallback only.
   - 2026-11-29: the esp-hal acceptance images `hal_c3_tls_acceptance`, `hal_c6_tls_acceptance` and `hal_esp32s3_tls_acceptance` (ADR 028, S1d) cover the list except the foreign-origin link; all three passed on the remote bench 2026-11-29 (23 checks each, ADR 028).

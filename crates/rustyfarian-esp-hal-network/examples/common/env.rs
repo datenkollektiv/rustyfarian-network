@@ -20,6 +20,15 @@ macro_rules! env_or {
     };
 }
 
+/// NTP server of the SNTP wall clock as `host` or `host:port` (`NTP_SERVER`); `pool.ntp.org`, the ESP-IDF SNTP default, when unset or empty.
+///
+/// Read here, not in `common/sntp.rs`, so `ddi_app.rs` can parse it before the boot is recorded in images that do not include the helper's module.
+#[allow(dead_code)]
+pub const NTP_SERVER: &str = match option_env!("NTP_SERVER") {
+    Some(spec) if !spec.is_empty() => spec,
+    _ => juggler::sntp::DEFAULT_NTP_SERVER,
+};
+
 /// Wi-Fi network name.
 #[allow(dead_code)]
 pub const WIFI_SSID: &str = env_or!("WIFI_SSID", "");

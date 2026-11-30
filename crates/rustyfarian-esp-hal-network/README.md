@@ -17,6 +17,7 @@ Domain and chip features are **independently opt-in**; `default = []` means you 
 |:---------------|:----------------------------------------------------------|:-------------------|:------------------------------------------------------|
 | `wifi`         | Async Wi-Fi STA/AP via `esp-radio 1.0.0-beta.1`           | Yes                | Implies `embassy`; auto-enables it.                   |
 | `mqtt`         | Async MQTT 5 client via `minimq 0.13.5` (ADR 019)         | Yes                | Implies `wifi` + `embassy`; IPv4 broker literal.      |
+| `mqtt-tls`     | `mqtts://` verified against one compiled-in CA            | Yes                | Implies `mqtt` + `tls`; esp-clang like `ota-ddi`; `esp32c3`, `esp32c6`, `esp32s3` only; see [HTTPS and `mqtts://`](#https-and-mqtts). |
 | `espnow`       | ESP-NOW driver `EspHalEspNow` (ADR 020)                   | Yes                | Implies `wifi` + `embassy`; `esp32c3`/`esp32c6` only. |
 | `lora`         | Synchronous LoRa radio stub (hardware driver in progress) | No                 | Non-async; blocking radio via embedded-hal.           |
 | `ota`          | OTA boot-slot control (mark valid, roll back)             | Yes                | Downloads need `ota-ddi`.                             |
@@ -80,8 +81,8 @@ rustyfarian-esp-hal-network = { version = "0.8", features = ["wifi", "esp32s3", 
 # MQTT (with Wi-Fi) on ESP32-S3
 rustyfarian-esp-hal-network = { version = "0.8", features = ["mqtt", "esp32s3", "embassy", "rt"] }
 
-# Wi-Fi + MQTT + DDI OTA client on ESP32-C6 (`ota-ddi` is not in 0.8.0: take the repository until the next release)
-rustyfarian-esp-hal-network = { git = "https://github.com/datenkollektiv/rustyfarian-network", features = ["wifi", "mqtt", "ota-ddi", "esp32c6", "embassy", "rt", "unstable"] }
+# Wi-Fi + MQTT + DDI OTA client on ESP32-C6
+rustyfarian-esp-hal-network = { version = "0.8", features = ["wifi", "mqtt", "ota-ddi", "esp32c6", "embassy", "rt", "unstable"] }
 
 # SoftAP provisioning on ESP32-C3
 rustyfarian-esp-hal-network = { version = "0.8", features = ["provisioning", "esp32c3", "embassy", "rt"] }
@@ -179,6 +180,38 @@ async fn mqtt_task(runner: MqttRunner) -> ! {
 Everything the builder keeps must be `'static`; the example builds its topics into `StaticCell`s.
 The broker host is an IPv4 literal (connected directly) or a DNS name (resolved on every connect, IPv6 is not supported), runtime topics are added with `MqttHandle::subscribe` (up to 8, re-subscribed after each reconnect), payloads are capped at 256 bytes, and all buffers are static — no heap use.
 The hardware procedure lives in `docs/runbooks/esp-hal-mqtt-hardware-test.md` (T5 covers Wi-Fi loss with an AP power-off and a router-pause variant).
+
+## HTTPS and `mqtts://`
+
+The DDI transport (`ota-ddi`) and the MQTT client (`mqtt-tls`) verify their server against one CA certificate compiled into the image ([ADR 027](https://github.com/datenkollektiv/rustyfarian-network/blob/main/docs/adr/027-ddi-transport-scope.md), [ADR 028](https://github.com/datenkollektiv/rustyfarian-network/blob/main/docs/adr/028-esp-hal-ddi-tls-stack.md)).
+Both check the server's host name and never fall back to plain `http://` or `mqtt://`.
+
+`TrustAnchor::from_pem` takes exactly one PEM CA certificate with a trailing NUL, so a bundle, a chain or a private key is refused.
+The same anchor serves both clients: `MqttBuilder::with_trust_anchor` for the broker and `DdiTransportConfig::with_trust_anchor` for the DDI server.
+
+Spawn the `MqttRunner` in a task as in the MQTT example above; the TLS session runs under `minimq` on the same socket.
+
+```rust
+use rustyfarian_esp_hal_network::mqtt::{MqttBuilder, MqttConfig, TrustAnchor};
+
+const CA_PEM: &str = concat!(include_str!("ca.pem"), "\0");
+
+let anchor = TrustAnchor::from_pem(CA_PEM.as_bytes()).expect("one CA certificate");
+let (mqtt, runner) = MqttBuilder::new(MqttConfig::new("broker.example.com", 8883, "my-device"))
+    .with_trust_anchor(anchor)
+    .build(stack)
+    .expect("MQTT build");
+```
+
+Every TLS connect waits until the wall clock is set, and an unset clock delays the connect instead of skipping the certificate date check.
+Set the clock with `rustyfarian_esp_hal_network::tls::set_wall_clock(unix_secs)`, which is also reachable as `ota::ddi::set_wall_clock`; the library never queries NTP itself.
+The SNTP example helper (`examples/common/sntp.rs`) shows one way to set it from an NTP server.
+SNTP is unauthenticated, so the helper refuses a re-sync that moves the clock back by more than 5 s once an answer has set it in this boot, but the first answer of a boot is trusted above the 2024-01-01 floor, so an app with a trusted time source should prefer it.
+
+Before each `mqtts://` attempt the client checks that 36 KiB of heap is free (`DEFAULT_MQTT_TLS_HEAP_RESERVE`), and `MqttConfig::with_tls_heap_reserve` changes that threshold; the check reserves nothing.
+An `mqtts://` session and a DDI `https://` session can run at once, and the firmware sizes its heap for both, since the library does not size it.
+
+The release images `hal_c3_ddi_tls`, `hal_c6_ddi_tls` and `hal_esp32s3_ddi_tls` show the full wiring: an `https://` DDI base URL with the CA from `DDI_CA_CERT`, the `mqtts://` nudge, and an SNTP wall clock set before the first `https://` connect and re-synced hourly.
 
 ## Example: ESP-NOW (coordinator and peer)
 

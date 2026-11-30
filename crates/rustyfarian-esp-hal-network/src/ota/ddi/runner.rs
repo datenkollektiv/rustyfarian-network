@@ -18,10 +18,10 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use juggler::ota::ddi::wire::{Execution, ProfileCode};
 use juggler::ota::ddi::{
-    AdmittedOffer, DdiRequest, DdiResponse, DdiSettings, DdiTransportError, DdiWorker,
-    DownloadFlow, DownloadFlowAction, DownloadFlowInput, FeedbackPath, FeedbackPost, Nudge,
-    PollVerdict, RequestOutcome, SettleNote, Stamp, Wake, WorkerAction, WorkerEvent, WorkerInput,
-    MIN_POLL_INTERVAL,
+    nudge_after_attempt, AdmittedOffer, DdiRequest, DdiResponse, DdiSettings, DdiTransportError,
+    DdiWorker, DownloadFlow, DownloadFlowAction, DownloadFlowInput, FeedbackPath, FeedbackPost,
+    Nudge, PollVerdict, RequestOutcome, SettleNote, Stamp, Wake, WorkerAction, WorkerEvent,
+    WorkerInput, MIN_POLL_INTERVAL,
 };
 use juggler::ota::health::CompletionTry;
 use juggler::ota::persist::{VerdictDelivery, VerdictNote};
@@ -367,7 +367,8 @@ impl Core {
                         &input,
                         DownloadFlowInput::AttemptEnded { result: Err(_), .. }
                     );
-                    if self.transport.take_deferred() && failed {
+                    let deferred = self.transport.take_deferred();
+                    if nudge_after_attempt(deferred, failed) {
                         self.shared.waker.notify(Wake {
                             nudge: true,
                             ..Wake::default()

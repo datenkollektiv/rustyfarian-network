@@ -37,7 +37,8 @@ const WIFI_WAIT_MS: u64 = 10_000;
 
 /// How long the start waits for the first SNTP answer before it starts the DDI runtime anyway.
 ///
-/// The library's clock gate refuses every TLS connect until the clock is set, so a late answer only delays the first poll.
+/// The library's clock gate refuses every TLS connect until the clock is set: on a running image a late answer delays the first poll and the nudge session.
+/// On a new image that awaits its health check, the health predicate needs the `mqtts://` session, so no answer before the failure deadline rolls the image back, as on the esp-hal tier.
 const SNTP_WAIT: Duration = Duration::from_secs(20);
 
 /// The one trust anchor of the image: the CA certificate file `DDI_CA_CERT` named at build time, with the NUL mbedTLS needs after a PEM text.
@@ -217,6 +218,18 @@ fn free_heap() -> u32 {
     unsafe { esp_idf_svc::sys::esp_get_free_heap_size() }
 }
 
+/// Minimum free heap since boot in bytes, for the status and restart lines.
+fn min_free_heap() -> u32 {
+    // SAFETY: read-only query of the heap allocator.
+    unsafe { esp_idf_svc::sys::esp_get_minimum_free_heap_size() }
+}
+
+/// Unused stack of the calling task in bytes (the ESP-IDF mark is in bytes, not words).
+fn own_stack_min_free() -> u32 {
+    // SAFETY: a null handle queries the calling task, which is running for the whole call.
+    unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) }
+}
+
 /// The whole example: `boot` is the `Instant` captured as the first statement of `main`, `board` the name the configData reports, `nudge_via` the transport of the nudge session.
 ///
 /// It never returns: a failed start logs the refusal and restarts the device (see the module docs).
@@ -226,6 +239,16 @@ pub fn run(boot: Instant, board: &'static str, nudge_via: Nudge) -> ! {
     log::info!("[app] start {} (esp-idf)", env!("CARGO_CRATE_NAME"));
 
     let restart: RestartFn = Arc::new(|| {
+        log::info!(
+            "[app] restart: caller stack min free {} B, heap free {} B, heap min free {} B",
+            own_stack_min_free(),
+            free_heap(),
+            min_free_heap()
+        );
+        // SAFETY: `fsync` on the console file descriptor has no memory-safety preconditions; the USB Serial/JTAG console hands a partial packet to the host only on a flush.
+        unsafe {
+            esp_idf_svc::sys::fsync(1);
+        }
         esp_idf_svc::hal::reset::restart();
     });
     let error = match app(boot, board, nudge_via, Arc::clone(&restart)) {
@@ -350,13 +373,17 @@ fn app(
         std::thread::sleep(HEARTBEAT);
         let marks = handle.stack_high_water();
         log::info!(
-            "[app] DDI: admission open {}, health settled {}, mqtt connected {}, worker stack min free {:?}, download stack min free {:?}, heap free {} B",
+            "[app] DDI: admission open {}, health settled {}, mqtt connected {}, worker stack min free {:?}, download stack min free {:?}, heap free {} B, heap min free {} B, largest block {} B, main stack min free {} B",
             handle.flags().admission_open(),
             handle.flags().health_settled(),
             mqtt.is_connected(),
             marks.worker_min_free_bytes,
             marks.download_min_free_bytes,
-            free_heap()
+            free_heap(),
+            min_free_heap(),
+            // SAFETY: read-only query of the heap allocator.
+            unsafe { esp_idf_svc::sys::heap_caps_get_largest_free_block(esp_idf_svc::sys::MALLOC_CAP_8BIT) },
+            own_stack_min_free()
         );
     }
 }

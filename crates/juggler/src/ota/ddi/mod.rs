@@ -33,6 +33,7 @@ mod tls;
 mod tls_session;
 mod token;
 mod transport;
+mod turn;
 pub mod wire;
 mod worker;
 
@@ -70,8 +71,8 @@ pub use response::{
     MAX_REQUEST_BYTES, MAX_RETRY_AFTER_BYTES,
 };
 pub use retry::{
-    decide_download_retry, download_retry_backoff, is_transient_download_error, DownloadRetry,
-    RETRY_INITIAL_BACKOFF, RETRY_MAX_BACKOFF,
+    decide_download_retry, download_retry_backoff, is_transient_download_error,
+    nudge_after_attempt, DownloadRetry, RETRY_INITIAL_BACKOFF, RETRY_MAX_BACKOFF,
 };
 pub use schedule::{
     backoff_delay, clamp_wait, parse_http_date, DEFAULT_POLL_INTERVAL, MAX_POLL_INTERVAL,
@@ -88,6 +89,7 @@ pub use token::{
 pub use transport::{
     DdiStackMarks, DdiTransportConfig, DdiTransportError, DEFAULT_DEADLINE, DEFAULT_TIMEOUT,
 };
+pub use turn::{open_in_turn, TurnError};
 pub use worker::{
     DdiRequest, DdiWorker, Stamp, Wake, WorkerAction, WorkerConfig, WorkerEvent, WorkerInput,
     COMPLETION_RETRY_CAP,

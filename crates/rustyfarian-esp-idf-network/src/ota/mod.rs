@@ -360,7 +360,15 @@ impl OtaSession {
         self
     }
 
+    /// The configured deadline of one download, or `None` without one.
+    #[cfg(feature = "ota-ddi")]
+    pub(crate) fn deadline_total(&self) -> Option<Duration> {
+        self.deadline.remaining(Duration::ZERO)
+    }
+
     /// The download loop behind the DDI artifact fetch: `open` connects with the given timeout and returns the `200` response.
+    ///
+    /// `spent` is time the caller already used on this download (a wait for the DDI TLS session): the deadline clock starts at it, so a wait that used the whole deadline ends the call at its first step, `Cancelled` when a cancel was accepted, else `DownloadTimeout`, with nothing opened.
     ///
     /// With `expected_size`, the declared `Content-Length` must equal it (`DownloadMachine::with_expected_size`).
     /// Crate-private so that no public method gains a header parameter (ADR 027); the DDI transport passes an `open` that sends its `Authorization` header.
@@ -370,12 +378,14 @@ impl OtaSession {
         expected_sha256: &[u8; 32],
         expected_size: Option<u64>,
         cancel: &OtaCancel,
+        spent: Duration,
         mut open: F,
     ) -> Result<(), OtaError>
     where
         F: FnMut(Duration) -> Result<FirmwareResponse, OtaError>,
     {
         let start = Instant::now();
+        let elapsed = || spent.saturating_add(start.elapsed());
         let per_op = Duration::from_secs(self.config.timeout_secs);
         let mut machine = DownloadMachine::new(self.deadline, per_op, *expected_sha256);
         if let Some(size) = expected_size {
@@ -391,7 +401,7 @@ impl OtaSession {
         let mut input = DownloadInput::Begin;
         let (len, mut response, mut flasher) = loop {
             let action = cancel
-                .poll(&mut machine, input, start.elapsed())
+                .poll(&mut machine, input, elapsed())
                 .inspect_err(|e| log::error!("OTA download stopped: {}", e))?;
             input = match action {
                 // The connection's timeout is `min(per-read timeout, remaining deadline)`.
@@ -441,11 +451,7 @@ impl OtaSession {
         let mut ota_writer = match flasher.begin(len as usize) {
             Ok(writer) => writer,
             Err(e) => {
-                return match cancel.poll(
-                    &mut machine,
-                    DownloadInput::PrepareFailed(e),
-                    start.elapsed(),
-                ) {
+                return match cancel.poll(&mut machine, DownloadInput::PrepareFailed(e), elapsed()) {
                     Ok(DownloadAction::Done(result)) => result,
                     Ok(other) => Err(unexpected(&other)),
                     Err(e) => Err(e),
@@ -457,7 +463,7 @@ impl OtaSession {
         let mut buffer = [0u8; DOWNLOAD_BUFFER_SIZE];
         let mut input = DownloadInput::Prepared;
         loop {
-            let action = match cancel.poll(&mut machine, input, start.elapsed()) {
+            let action = match cancel.poll(&mut machine, input, elapsed()) {
                 Ok(action) => action,
                 Err(e) => {
                     log::error!(
@@ -506,7 +512,7 @@ impl OtaSession {
                 DownloadAction::Abort(e) => {
                     log::error!("OTA download failed: {} — aborting, boot slot unchanged", e);
                     let _ = ota_writer.abort();
-                    return finish(cancel, &mut machine, DownloadInput::Aborted, start);
+                    return finish(cancel, &mut machine, DownloadInput::Aborted, &elapsed);
                 }
                 DownloadAction::Activate(permit) => {
                     log::info!("SHA-256 verified — completing OTA partition swap");
@@ -515,7 +521,7 @@ impl OtaSession {
                         cancel,
                         &mut machine,
                         DownloadInput::Activated(result),
-                        start,
+                        &elapsed,
                     );
                 }
                 other => return Err(abort_with(ota_writer, unexpected(&other))),
@@ -623,9 +629,9 @@ fn finish(
     cancel: &OtaCancel,
     machine: &mut DownloadMachine,
     input: DownloadInput,
-    start: Instant,
+    elapsed: &impl Fn() -> Duration,
 ) -> Result<(), OtaError> {
-    match cancel.poll(machine, input, start.elapsed())? {
+    match cancel.poll(machine, input, elapsed())? {
         DownloadAction::Done(result) => result,
         other => Err(unexpected(&other)),
     }

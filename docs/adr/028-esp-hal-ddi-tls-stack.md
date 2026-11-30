@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-11-26).
+Accepted (2026-12-01); proposed 2026-11-26.
 Builds on [ADR 027](027-ddi-transport-scope.md) (the TLS requirements of the DDI transport), [ADR 022](022-tier-parity-one-async-api.md) (tier parity) and [ADR 023](023-shared-logic-ladder.md) (shared logic in `juggler`).
 The decision is made; the esp-hal DDI transport refused `https://` with `TlsUnavailable` until 2026-11-29, when `plan::TLS_AVAILABLE` was flipped after the hardware acceptance (see the status lines below).
 2026-11-28: the maintainer decided that the esp-hal TLS session on this stack ships in 0.9.0, so `https://` is not released as a documented tier gap.
@@ -13,10 +13,16 @@ The TLS session passed its hardware acceptance on C3, C6 and S3, so the status s
 2026-11-29 (S4): the esp-hal transport serialises its TLS sessions to one at a time, a request that finds the session taken is refused at once without a connection, and the rerun on C3, C6 and S3 passed (bench `tls-acceptance`, 2/2 each).
 2026-11-30 (S3b): the `mqtts://` session is implemented in the library, and the one-at-a-time rule above stays a rule of the DDI transport (`TlsSlot`), because the MQTT session does not take that slot.
 An `mqtts://` session and a DDI `https://` session can therefore run at once, which is the heap question under Blockers.
+2026-12-01: the ESP-IDF tier follows the same rule (`ota/ddi/slot.rs`), so one DDI TLS session at a time on both tiers and the MQTT session stays outside that slot.
 2026-11-30 (E3a): the esp-hal wall clock is an SNTP example helper (`examples/common/sntp.rs`) over `sntpc` 0.11 and `sntpc-net-embassy` 0.11, and its pure server and floor rules are in `juggler::sntp`.
 Decision (2026-11-30): `sntpc` 0.11 over a hand-rolled packet codec, enabled by the `embassy-net` 0.9 bump (`embassy-sync` 0.8, `smoltcp` 0.13) that lets it resolve on the pinned wave, kept as an example helper and not library API, so the tiers stay at parity with the app owning SNTP.
 The SNTP helper passed the bench on C3, C6 and S3 (images `hal_c3_sntp`, `hal_c6_sntp` and `hal_esp32s3_sntp`, git revision 2e0569a, default server `pool.ntp.org`), which clears G13 for the default server.
 2026-11-30 (E3a, after the bench run): a code review changed the helper to retry through up to four resolved addresses and to bound the clock with `juggler::sntp::WALL_CLOCK_CEILING_SECS` (2036-02-07T06:28:16Z, the end of NTP era 0), and these two changes have not yet run on hardware.
+2026-12-01 (T28): the link probe (`tls_link_probe`, `TlsLinkReport`), the `hal_*_tls_link` examples, the `tls-link` bench checks and `just link-tls-hal` are removed, because the `hal_*_tls_acceptance` and `hal_*_ddi_tls` images link and run Mbed TLS; the link records below stay as history.
+2026-12-01 (E3): the release images `hal_c3_ddi_tls`, `hal_c6_ddi_tls` and `hal_esp32s3_ddi_tls` are built (ad2674d) and passed `ddi-tls-hal` 6/6 on C3, C6 and S3, which meets the condition the status line of 2026-11-29 set; the ADR is accepted.
+2026-12-01 (E3): the SNTP review changes of 2026-11-30, including the kiss-of-death address drop of ad2674d (E3b), ran on hardware in those runs, and the bench pass cited at 2e0569a was a pre-commit revision now in 1a73e93.
+2026-12-02: the esp-hal SNTP helper refuses a re-sync that steps the clock back by more than `juggler::sntp::MAX_NTP_STEP_BACK` (5 s) once an answer has set the clock in this boot, using the pure rule `juggler::sntp::check_ntp_step`; a refusal is `SntpError::SteppedBack` and counts as a failed attempt, forward steps are always taken, and the rule stays in the helper so trusted sources (RTC, GNSS, the TLS acceptance probe) may still set any time through `tls::set_wall_clock`.
+  The first answer of a boot is still checked only against the fixed `WALL_CLOCK_FLOOR_SECS` (2024-01-01) and the 2036 ceiling, so an on-path attacker at that moment still chooses the time; closing that needs an authenticated time source (NTS, Roughtime) or a trusted lower bound kept across reboots.
 
 ## Context
 
@@ -125,7 +131,7 @@ Every result below comes from a real build on that day; memory and runtime claim
 - Mbed TLS and the Rust side of `mbedtls-rs` build for `riscv32imc-unknown-none-elf` (ESP32-C3), `riscv32imac-unknown-none-elf` (ESP32-C6) and `xtensa-esp32s3-none-elf` (ESP32-S3); the Rust side has no `Arc` problem on `riscv32imc`.
 - `just check-ota-ddi-hal` and `just clippy-ota-ddi-hal` pass and build Mbed TLS for C6, C3 and S3.
 - `just build-example hal_c3_ddi` builds and links; no Mbed TLS object is linked, because nothing references one yet.
-  The probe examples of [Link check (2026-11-28)](#link-check-2026-11-28) do link Mbed TLS.
+  The probe examples of [Link check (2026-11-28)](#link-check-2026-11-28) did link Mbed TLS.
 - `just fmt` and `just verify` pass.
 - CMake 3.19 or newer is needed, because the builder uses `cmake_language(DEFER CALL)`; the build used CMake 4.5.1.
 - Dependency resolution: one copy each of `esp-hal` 1.2.2, `rand_core` 0.10.1, `embedded-io-async` 0.7.0 and `critical-section` 1.2.0, and no new `embassy-sync` copy.
@@ -166,14 +172,14 @@ Slice S6 (libc symbols and RNG) was finished on 2026-11-28; the RNG part is in t
 
 **Proved.**
 
-- `just link-tls-hal` builds three probe examples, `hal_c3_tls_link`, `hal_c6_tls_link` and `hal_esp32s3_tls_link` (release builds, features `wifi` and `ota-ddi`), on macOS arm64.
+- `just link-tls-hal` built three probe examples, `hal_c3_tls_link`, `hal_c6_tls_link` and `hal_esp32s3_tls_link` (release builds, features `wifi` and `ota-ddi`), on macOS arm64.
 - All three link.
 - Each ELF holds 417 `mbedtls_*` functions and has no undefined symbol.
-- The probe is `ota::ddi::tls_link_probe` (`#[doc(hidden)]`, not API).
-  2026-11-29: it returns a `TlsLinkReport` with four flags, `instance`, `drew`, `entropy_lost` and `output_refused`.
-  It lets Mbed TLS draw 32 bytes through its own generator callback (`psa_crypto_init` and `psa_generate_random`, which reach `mbedtls_psa_external_get_random` and `mbedtls_rng` of `mbedtls-rs`) and writes one byte through an `EntropyGate`.
-  It keeps the calls of a client session (`Certificate::new`, `Session::new`, `connect`, `tls_verification_details`, `write`, `flush`, `read`, `close`) over an `EntropyGate` around a stream that is never connected, behind a branch that never runs.
-  2026-11-29: `tls_verification_details()` was added between `connect` and `write`, so `just link-tls-hal` also links the verify-result symbol; the `tls-link` bench passes recorded above were taken without that call.
+- The probe was `ota::ddi::tls_link_probe` (`#[doc(hidden)]`, not API).
+  2026-11-29: it returned a `TlsLinkReport` with four flags, `instance`, `drew`, `entropy_lost` and `output_refused`.
+  It let Mbed TLS draw 32 bytes through its own generator callback (`psa_crypto_init` and `psa_generate_random`, which reach `mbedtls_psa_external_get_random` and `mbedtls_rng` of `mbedtls-rs`) and writes one byte through an `EntropyGate`.
+  It kept the calls of a client session (`Certificate::new`, `Session::new`, `connect`, `tls_verification_details`, `write`, `flush`, `read`, `close`) over an `EntropyGate` around a stream that is never connected, behind a branch that never runs.
+  2026-11-29: `tls_verification_details()` was added between `connect` and `write`, so `just link-tls-hal` also linked the verify-result symbol; the `tls-link` bench passes recorded above were taken without that call.
 - The acceptance probe is `ota::ddi::tls_acceptance_probe`, with `TlsAcceptanceReport` and `TlsAcceptanceOutcome`; it is `#[doc(hidden)]` and not API.
   It exists on the esp-hal tier only, with no ESP-IDF counterpart, by design.
   It skips the TLS clock gate, so X.509 verification is reached with the wall clock unset.
@@ -217,9 +223,7 @@ Slice S6 (libc symbols and RNG) was finished on 2026-11-28; the RNG part is in t
   - `plan::TLS_AVAILABLE` was not flipped yet at this run, and it was flipped to `true` on 2026-11-29 after it.
   - The ESP32-S3 re-ran `s3/tls-link` at the same tree and passed 2/2.
 - Before the flip on 2026-11-29, no TLS session was opened and `plan::TLS_AVAILABLE` was `false`.
-- The probe function and the three examples are removed after the hardware acceptance of the TLS session (S1c, T28), and the `hal_*_ddi` examples link Mbed TLS themselves.
-- The lints of the probe examples are part of `just clippy-ota-ddi-hal` (and so of the CI `clippy-hal` job).
-  `just link-tls-hal` itself is in no verify or CI recipe.
+- 2026-12-01 (T28): the probe function, the three examples, their lints in `just clippy-ota-ddi-hal` and `just link-tls-hal` were removed after the hardware acceptance of the TLS session (S1c); `just build-example` of a `hal_*_ddi_tls` image is the link check now.
 - No libc shim was written, because with `esp-radio` in the image nothing is missing.
 
 <details><summary>Where each symbol resolves</summary>
@@ -262,7 +266,7 @@ Read from the three ELFs with `llvm-nm`:
 
 **Run on hardware (2026-11-29).**
 
-- The bench checks `c3/tls-link`, `c6/tls-link` and `s3/tls-link` (`bench/<board>/tls-link.toml`) run the probe examples `hal_c3_tls_link`, `hal_c6_tls_link` and `hal_esp32s3_tls_link`.
+- The bench checks `c3/tls-link`, `c6/tls-link` and `s3/tls-link` (`bench/<board>/tls-link.toml`, removed 2026-12-01 in T28) ran the probe examples `hal_c3_tls_link`, `hal_c6_tls_link` and `hal_esp32s3_tls_link`.
 - The checks need no network and no build variables.
 - `just pi-submit c3 hal_c3_tls_link --wait` passed on the remote bench on an ESP32-C3 SuperMini, 2 of 2 steps, built from commit `146a593` plus the uncommitted 2026-11-29 rework.
 - With the radio on, the device logged `instance: true, drew: true, entropy_lost: false, output_refused: false`.
@@ -306,7 +310,11 @@ These are open unless marked closed, and each needs the ESP toolchain, the sessi
   The plan is `ssl-out-content-len-2048` (requests are at most 4 KiB and are fragmented), the full 16 KiB inbound buffer unless the fleet servers honour a smaller maximum fragment length, and a larger example heap; the numbers are slice S4.
 - **Two sessions.** The request socket and the download socket can be open at once, so the worst case is two TLS sessions; serialising them, or measuring both, is part of S4.
   2026-11-28: with the `mqtts://` nudge in 0.9.0 the MQTT session is a third TLS session, and S4 covers it too.
-- **Heap for `mqtts://` (S3b, open until S4).** The MQTT session is the third TLS session, and the figures below come from the bench runs of 2026-11-28 and 2026-11-29 and from the S3b planning estimate, not from an S3b measurement.
+  2026-12-01: the ESP-IDF tier now serialises its DDI TLS sessions as well; a C3 run with `mqtts://` up had failed a poll's handshake with `mbedtls_ssl_handshake returned -0x2700` while a download held a second session, which the IDF log cannot separate from heap starvation.
+- **Heap for `mqtts://` (S3b, closed for the decision 2026-12-01; S4 measured it on 2026-12-01).** The MQTT session is the third TLS session, and the figures below come from the bench runs of 2026-11-28 and 2026-11-29 and from the S3b planning estimate, not from an S3b measurement.
+  - 2026-12-01: the heap policy of 2026-11-30 (concurrent sessions, `MqttConfig::with_tls_heap_reserve`, firmware-sized heaps, 136 KiB release heaps) passed on hardware, with the free heap after an update with `mqtts://` up at 56,748 B on C3, 54,552 B on C6 and 56,688 B on S3, and the lowest esp-hal download status line at 26,560 B on C6 and 30,344 B on S3 (a 30 s sample, not the minimum).
+  - 2026-12-01: S4 keeps only the measurement (the minimum free heap, the handshake peak and the main-task stack high-water mark), and the sub-bullets below stay as the record of the runs and the planning estimate.
+  - 2026-12-01: the measurement images `hal_*_ddi_tls_measure` and their checks are in place, with the runbook [`bench/runbook/ddi-tls-measure.md`](../../bench/runbook/ddi-tls-measure.md), and the esp-hal tier now logs the TLS handshake durations on its success lines; the runs of 2026-12-01 are in the bullets below.
   - One session takes about 22 to 24 KB (16 KiB inbound and 2 KiB outbound record, state, the parsed anchor), and the handshake takes about 6 KiB more for a moment.
   - Idle, the C3 and S3 (104 KiB heap) keep about 46 KB free and the C6 (64 KiB reclaimed plus 68 KiB) about 72 KB.
     Two sessions failed on the C3 at 23.8 KB free, and on the S3 they left 1,760 B free and dropped the MQTT session.
@@ -314,8 +322,14 @@ These are open unless marked closed, and each needs the ESP toolchain, the sessi
   - A 104 KiB C3 with `mqtts://` up is predicted, not measured, to fail every DDI request with `-0x7F00`.
     The S3b planning estimate for an image that combines both is about 136 KiB on the C3 and S3 (72 + 2 × 32 KiB), with the MQTT admission reserve of 36 KiB.
   - The options for the heap policy are (a) concurrent sessions on a heap sized for two, which S3b implements, (b) an exclusive session slot where DDI pre-empts MQTT, which is a documented ADR 022 gap with extra handshakes, (c) `mqtts://` with DDI on the C6 only, which conflicts with the goal of running on C3 and C6, and (d) MQTT holds the slot and DDI defers, which blocks OTA while MQTT is connected.
-  - S4 measures per chip the idle free heap, the free heap with `mqtts://` up, the free heap with a DDI download on top, the handshake peak, and the main-task stack high-water mark during a handshake.
-    It also measures the C3 handshake duration against the 5 s `connection_timeout`.
+  - S4 measured per chip, on 2026-12-01, the idle free heap, the free heap with `mqtts://` up, the free heap with a DDI download on top, the handshake peak, and the main-task stack high-water mark during a handshake.
+    It also measured the C3 handshake duration against the 5 s `connection_timeout`.
+  - 2026-12-01 (C3 esp-hal, first run): `c3/ddi-tls-measure-hal` passed 9/9 with the 136 KiB heap: free heap with `mqtts://` up 56,856 B, heap minimum 19,684 B at the handshakes before the download (27,148 to 30,556 B sampled during it), main stack 116,116 B minimum free of 137,336 B, and the MQTT TLS handshake 1,104 ms against the 5 s `connection_timeout`.
+  - 2026-12-01 (C3 ESP-IDF, second run, before the one-session fix): `c3/ddi-tls-measure-idf` passed 7/7 with heap minimum 34,332 B during the download, download thread stack 6,880 B free of 16 KiB, and MQTT connected 1.5 s after connect.
+  - 2026-12-01 (ESP-IDF, after the one-session fix and the slot growth): heap minimum during the download C3 32,160 B and C6 137,360 B, download thread stack 6,752 B (C3) and 6,624 B (C6) free of 16 KiB.
+  - 2026-12-01 result, esp-hal minimum free heap during an update with `mqtts://` up: 16,904 B (C6) to 19,860 B (S3) of the 139,264 B heap, C3 19,684 B; the full figures are in the [runbook Results](../../bench/runbook/ddi-tls-measure.md#results).
+  - 2026-12-01 result, esp-hal MQTT TLS handshake: C3 1,104 ms, C6 1,878 ms, S3 2,478 ms.
+  - 2026-12-01 result, esp-hal main stack minimum free: C3 116,116 B of 137,336 B, C6 217,116 B of 238,352 B, S3 131,432 B of 153,096 B.
   - The S3 part of the decision needs a survey of shrinkable static RAM and PSRAM on the S3 boards, because the C3 and C6 have no PSRAM.
 - **RNG (closed 2026-11-28, design reworked 2026-11-29).** `Tls::new` takes a `rand_core` 0.10 `CryptoRng`; the adapter over the esp-hal TRNG (valid while the radio runs) was not written at the time of this entry.
   Corrected 2026-11-28, from reading the sources and not compile-checked (S6): esp-hal 1.2.2 `Trng` implements `rand_core` 0.10 `TryRng<Error = Infallible>` and `TryCryptoRng` (behind esp-hal's `unstable` feature), and `rand_core` 0.10.1 implements `CryptoRng` for every such type, so no adapter type should be needed.
@@ -492,8 +506,6 @@ Shipping the transport with `TlsUnavailable` until that work was done kept the t
 - `crates/juggler/src/ota/ddi/tls.rs` (the shared TLS policy)
 - `crates/rustyfarian-esp-hal-network/src/tls/instance.rs` (the Mbed TLS instance and its generator; moved from `ota/ddi/tls.rs` in S3b)
 - `crates/rustyfarian-esp-hal-network/src/mqtt/tls.rs` (the `mqtts://` stream and its write rules, S3b)
-- `crates/rustyfarian-esp-hal-network/examples/common/tls_link_app.rs` (the link probe)
-- `bench/c3/tls-link.toml` (the bench check of the probe)
 - `crates/rustyfarian-esp-hal-network/src/ota/ddi/plan.rs` (`TLS_AVAILABLE`, `accept_with`, `connect_gate`)
 - `crates/rustyfarian-esp-hal-network/src/tls/clock.rs` (`set_wall_clock`)
 - `embedded-tls` 0.19.0 `src/pki.rs` and `src/config.rs`; `mbedtls-rs` 0.3.0 `src/session.rs`; `mbedtls-rs-sys` 0.3.1 `README.md` and `build.rs`; `rustls` 0.23.46 `src/lib.rs`

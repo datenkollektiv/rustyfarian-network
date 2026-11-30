@@ -13,9 +13,10 @@
 //! - TLS 1.2 is the minimum (the mbedTLS of ESP-IDF has nothing older).
 //! - The OTA overlay `sdkconfig.ota.defaults` sets `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`; without it the library refuses `https://`.
 //! - Every TLS connect waits for the wall clock: the app starts SNTP, and the library refuses a connect until the clock is at or after 2024-01-01, with one WARN per boot.
+//! - A new image that gets no SNTP answer before the health failure deadline is rolled back, because health needs the `mqtts://` session.
 //! - The MQTT nudge rides on `mqtts://` (`mqtt-tls`), verified against the same trust anchor and the host of `MQTT_HOST`, on `MQTTS_PORT`; it never falls back to `mqtt://`, and each connect waits for the wall clock too.
 //!
-//! Not yet run on hardware: the HTTPS acceptance list and the stack and heap measurements (S4) of the feature doc are open.
+//! Passed the bench check `c6/ddi-tls-idf` on 2026-12-01 (update over `https://`, healthy with `mqtts://` up); the refusal rows of the HTTPS acceptance list and the stack and heap measurements (S4) of the feature doc are open.
 //! The token is compiled into the image: treat the image as a secret, and rotate a token that was ever used over plain HTTP.
 //!
 //! # Fleet-side prerequisites

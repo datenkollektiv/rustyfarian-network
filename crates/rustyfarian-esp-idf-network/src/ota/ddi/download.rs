@@ -9,7 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use juggler::ota::ddi::wire::ProfileCode;
-use juggler::ota::ddi::{decide_download_retry, AdmittedOffer, DownloadRetry, RetryAfter};
+use juggler::ota::ddi::{
+    decide_download_retry, nudge_after_attempt, AdmittedOffer, DownloadRetry, RetryAfter,
+};
 use juggler::ota::{BusyRetry, FailReason, FailedDownload, ImageChip, OtaError, Version};
 
 use super::clock;
@@ -47,6 +49,7 @@ pub(super) fn run(ctx: DownloadCtx) {
 /// The download with its retries: a transient error is tried again after a back-off until the one `firmware_deadline` passes (`juggler::ota::ddi::decide_download_retry`, the last wait clamped to the time left); the last real error is the reason when the policy gives up or the deadline has passed after a wait.
 ///
 /// Each attempt has its own session, dropped before the wait, so the next one re-erases the slot.
+/// A request the transport turned away during a failed attempt (the download holds the one TLS session) rings the nudge bell, so the wait gets an early poll.
 /// A cancel during the wait ends it as [`OtaError::Cancelled`].
 /// One cancel switch spans all attempts and stays open until the download gives up, where `close` decides atomically whether a cancel came first.
 fn download(ctx: &DownloadCtx) -> Result<(), OtaError> {
@@ -56,14 +59,19 @@ fn download(ctx: &DownloadCtx) -> Result<(), OtaError> {
     loop {
         attempts += 1;
         let mut retry_after = None;
-        let e = match attempt(
+        let result = attempt(
             ctx,
             deadline.saturating_sub(start.elapsed()),
             &mut retry_after,
-        ) {
+        );
+        let deferred = ctx.transport.take_deferred();
+        let e = match result {
             Ok(()) => return Ok(()),
             Err(e) => e,
         };
+        if nudge_after_attempt(deferred, true) {
+            ctx.waker.notify_nudge();
+        }
         let asked = retry_after.and_then(|r: RetryAfter| r.delay(clock::secs()));
         let wait = match decide_download_retry(&e, attempts, start.elapsed(), deadline, asked) {
             DownloadRetry::Retry { wait } => wait,

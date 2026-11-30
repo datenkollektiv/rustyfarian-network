@@ -56,8 +56,10 @@ critical-section = "1"
 embedded-hal-bus = { version = "0.3", default-features = false }
 esp-println = { version = "=0.18.0", default-features = false }
 # `smoltcp` was dropped from the workspace dependency table when `esp-radio 0.18`
-# removed its `smoltcp` feature in favour of `embassy-net-driver`; no member crate
-# declares it directly any more.
+# removed its `smoltcp` feature in favour of `embassy-net-driver`; the library crates
+# reach it only through `embassy-net`. The one direct declaration is a bare-metal
+# example dev-dependency of `rustyfarian-esp-hal-network` (the SNTP helper's DNS limit),
+# pinned there to the version `embassy-net` resolves.
 
 # Embassy async ecosystem (opt-in via the `embassy` feature on HAL crates) — exact pins
 # aligned with what `esp-rtos 0.4.0` pulls transitively. Mismatched minors produce
