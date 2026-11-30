@@ -1,6 +1,7 @@
 # Bench Runbook - SNTP Wall Clock
 
-The esp-hal SNTP wall clock (E3a) on the remote bench: `bench/{c3,c6,s3}/sntp.toml`, three submissions in all.
+The esp-hal SNTP wall clock (E3a, review fixes E3b) on the remote bench: `bench/{c3,c6,s3}/sntp.toml`, three submissions in all.
+The release images `hal_*_ddi_tls` call the same helper, so pass these checks before `bench/runbook/ddi-tls.md`.
 Each check's header is the source of truth for its steps; this page is the order to run them in.
 
 ## Pre-requisites
@@ -61,11 +62,12 @@ NTP_SERVER=<host[:port]> just pi-submit c3 hal_c3_sntp --check sntp --wait
 - `[sntp] attempt N/3 to <server> (<address>) failed: …` three times, then `[sntp] wall clock not set`: no NTP answer within 4 s per attempt, most often UDP 123 blocked on the boards' network (G13).
 - The helper looks a name up once and asks the next of up to four addresses on each retry, so three failures on three different addresses point at the network, not at one pool server.
 - `… outside [1704067200, 2085978496) s`: the server answered a date before 2024 or from 2036-02-07 on, and the clock stays unset; pick another server.
-- `[sntp] <server> sent a kiss-of-death`: the server refused this client (deny, restrict or rate); pick another server, the helper does not retry.
+- `[sntp] attempt N/3: <server> (<address>) sent a kiss-of-death, moving on to the next address`: that address refused this client (deny, restrict or rate); the helper never asks it again in this call and asks the next one.
+- `[sntp] <server> (<address>) sent a kiss-of-death and no other address is left`: every address refused, or the server is an IPv4 literal; pick another server.
 - `[app] refusing to start: Wi-Fi did not come up within …`: a Wi-Fi problem, not an SNTP one; rerun `<board>/connect` first.
 
 ## After the run
 
 - Each submission ends with a verdict and a log under `bench/<board>/logs/` (git-ignored, it records board MACs).
-- Record pass or fail per board, with the date, the tested git revision, the server and the log name, under the E3a entry of `docs/features/ddi-client-v1.md`.
-- A pass with the server the release images will use also clears G13 in `docs/critical-path.md`.
+- Record pass or fail per board, with the date, the tested git revision, the server and the log name, under the E3a and E3b entries of `docs/features/ddi-client-v1.md`; a pass on HEAD closes the rerun E3b owes.
+- A pass with the server the release images will use also confirms G13 in `docs/critical-path.md` for that server.

@@ -91,16 +91,6 @@ mod slot;
         feature = "esp32s3"
     )
 ))]
-mod tls;
-#[cfg(all(
-    feature = "ota-ddi",
-    any(
-        feature = "esp32c3",
-        feature = "esp32c6",
-        feature = "esp32",
-        feature = "esp32s3"
-    )
-))]
 mod transport;
 
 pub use juggler::ota::ddi::wire::{
@@ -175,16 +165,6 @@ pub use runner::DdiRunner;
     )
 ))]
 pub use session::{tls_acceptance_probe, TlsAcceptanceOutcome, TlsAcceptanceReport};
-#[cfg(all(
-    feature = "ota-ddi",
-    any(
-        feature = "esp32c3",
-        feature = "esp32c6",
-        feature = "esp32",
-        feature = "esp32s3"
-    )
-))]
-pub use tls::{tls_link_probe, TlsLinkReport};
 #[cfg(all(
     feature = "ota-ddi",
     any(

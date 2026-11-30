@@ -336,19 +336,9 @@ clippy-ota-ddi-hal:
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,ota-ddi-insecure-http,esp32s3,unstable,rt,embassy -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,ota-ddi-insecure-http,esp32c3,unstable,rt,embassy --example hal_c3_ddi -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,ota-ddi-insecure-http,esp32c6,unstable,rt,embassy --example hal_c6_ddi -- -D warnings
-    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,ota-ddi,esp32c3,unstable,rt,embassy --example hal_c3_tls_link -- -D warnings
-    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,ota-ddi,esp32c6,unstable,rt,embassy --example hal_c6_tls_link -- -D warnings
-    cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,ota-ddi,esp32s3,unstable,rt,embassy --example hal_esp32s3_tls_link -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,ota-ddi,esp32c3,unstable,rt,embassy --example hal_c3_tls_acceptance -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,ota-ddi,esp32c6,unstable,rt,embassy --example hal_c6_tls_acceptance -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,ota-ddi,esp32s3,unstable,rt,embassy --example hal_esp32s3_tls_acceptance -- -D warnings
-
-# link Mbed TLS into an esp-hal image on ESP32-C3, ESP32-C6 and ESP32-S3: builds the hal_*_tls_link probe examples, which fail at link time on a missing or doubled C library symbol (ADR 028)
-[group('build')]
-link-tls-hal:
-    scripts/build-example.sh hal_c3_tls_link "{{ hal_dir }}" "{{ idf_dir }}"
-    scripts/build-example.sh hal_c6_tls_link "{{ hal_dir }}" "{{ idf_dir }}"
-    scripts/build-example.sh hal_esp32s3_tls_link "{{ hal_dir }}" "{{ idf_dir }}"
 
 # run the bare-metal network crate's host tests (HTTP parser, provisioning substrate, OTA, provisioning)
 [group('test & lint')]
@@ -382,7 +372,7 @@ check-mqtt-hal-embassy:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt,esp32c6,unstable,rt,embassy --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
 
-# check the esp-hal mqtts:// build (mqtt-tls) and the hal_*_mqtts_acceptance and hal_*_sntp images on ESP32-C3 (no atomic read-modify-write), ESP32-C6 and ESP32-S3 (Xtensa); it builds Mbed TLS, so the recipe exports CLANG_PATH
+# check the esp-hal mqtts:// build (mqtt-tls) and the hal_*_mqtts_acceptance, hal_*_sntp, hal_*_ddi_tls and hal_*_ddi_tls_measure images on ESP32-C3 (no atomic read-modify-write), ESP32-C6 and ESP32-S3 (Xtensa); it builds Mbed TLS, so the recipe exports CLANG_PATH
 [group('build')]
 check-mqtt-tls-hal:
     #!/usr/bin/env bash
@@ -398,8 +388,14 @@ check-mqtt-tls-hal:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c3,unstable,rt,embassy --example hal_c3_sntp --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c6,unstable,rt,embassy --example hal_c6_sntp --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32s3,unstable,rt,embassy --example hal_esp32s3_sntp --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,esp32c3,unstable,rt,embassy --example hal_c3_ddi_tls --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,esp32c6,unstable,rt,embassy --example hal_c6_ddi_tls --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,esp32s3,unstable,rt,embassy --example hal_esp32s3_ddi_tls --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,bench-heap-stats,esp32c3,unstable,rt,embassy --example hal_c3_ddi_tls_measure --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,bench-heap-stats,esp32c6,unstable,rt,embassy --example hal_c6_ddi_tls_measure --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,bench-heap-stats,esp32s3,unstable,rt,embassy --example hal_esp32s3_ddi_tls_measure --target-dir {{ hal_dir }}
 
-# lint the esp-hal mqtts:// build (mqtt-tls) on ESP32-C3, ESP32-C6 and ESP32-S3, plus mqtt-tls next to ota-ddi on ESP32-C3 and the DDI examples built with mqtt-tls (hal_c3_ddi, hal_c6_ddi, hal_esp32s3_tls_acceptance) and the hal_*_mqtts_acceptance and hal_*_sntp images; exports CLANG_PATH for Mbed TLS
+# lint the esp-hal mqtts:// build (mqtt-tls) on ESP32-C3, ESP32-C6 and ESP32-S3, plus mqtt-tls next to ota-ddi on ESP32-C3 and the DDI examples built with mqtt-tls (hal_c3_ddi, hal_c6_ddi, hal_esp32s3_tls_acceptance) and the hal_*_mqtts_acceptance, hal_*_sntp, hal_*_ddi_tls and hal_*_ddi_tls_measure images; exports CLANG_PATH for Mbed TLS
 [group('build')]
 clippy-mqtt-tls-hal:
     #!/usr/bin/env bash
@@ -419,6 +415,12 @@ clippy-mqtt-tls-hal:
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c3,unstable,rt,embassy --example hal_c3_sntp -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c6,unstable,rt,embassy --example hal_c6_sntp -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32s3,unstable,rt,embassy --example hal_esp32s3_sntp -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,esp32c3,unstable,rt,embassy --example hal_c3_ddi_tls -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,esp32c6,unstable,rt,embassy --example hal_c6_ddi_tls -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,esp32s3,unstable,rt,embassy --example hal_esp32s3_ddi_tls -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,bench-heap-stats,esp32c3,unstable,rt,embassy --example hal_c3_ddi_tls_measure -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,bench-heap-stats,esp32c6,unstable,rt,embassy --example hal_c6_ddi_tls_measure -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,ota-ddi,bench-heap-stats,esp32s3,unstable,rt,embassy --example hal_esp32s3_ddi_tls_measure -- -D warnings
 
 # guard: a plain mqtt build on ESP32-C3 must not pull mbedtls-rs (plain mqtt:// needs no esp-clang)
 [group('build')]
@@ -838,7 +840,7 @@ critical-path action="render" *args:
 
 # ── ota ───────────────────────────────────────────────────────────────────
 
-# build a DDI example (idf_* or hal_{c3,c6}_*) with FIRMWARE_VERSION=version and write the fleet's release bundle (<name>.bin, .bin.sha256, .bin.version, .bin.chip) to tmp/ddi-bundle/
+# build a DDI example (idf_*, or hal_{c3,c6,esp32s3}_*: the S3 has the *_ddi_tls and *_tls_acceptance images) with FIRMWARE_VERSION=version and write the fleet's release bundle (<name>.bin, .bin.sha256, .bin.version, .bin.chip) to tmp/ddi-bundle/
 [group('ota')]
 ddi-bundle example version:
     scripts/ddi-bundle.sh "{{ example }}" "{{ version }}" "{{ hal_dir }}" "{{ idf_dir }}"
@@ -943,6 +945,23 @@ ddi-lab-tls-check:
 mosquitto action:
     @scripts/mosquitto.sh "{{ action }}"
 
+# squeeze relay for the TLS heap and stack measurement (ADR 028): listens on port (free in 8444-8447; 8443 is the DDI lab proxy, 8448/8449 the broker TLS listeners) and forwards TLS bytes unread to 127.0.0.1:LOCAL_MQTTS_PORT (default 8448); SO_RCVBUF rcvbuf bytes (0 = kernel default; macOS ignores it for the window, so the squeeze comes from the stall length against a fast QoS 0 sender), device reads paced at rate bytes/s (0 = unpaced) and stalled for stall_for s every stall_every s; Ctrl-C prints a summary, e.g. `just mqtts-squeeze 8445 0 30 8`
+[group('ota')]
+mqtts-squeeze port="8445" rcvbuf="0" stall_every="30" stall_for="8" rate="0":
+    python3 -I scripts/tcp-squeeze-relay.py "{{ port }}" "127.0.0.1:${LOCAL_MQTTS_PORT:-8448}" --rcvbuf "{{ rcvbuf }}" --rate "{{ rate }}" --stall-every "{{ stall_every }}" --stall-for "{{ stall_for }}"
+
+# check the measure MQTT sequence stream on the broker (bench-measure/# on MQTT_HOST, default 127.0.0.1:1883) until Ctrl-C or --duration SECS; --stdin reads captured `topic payload` lines; the stream is QoS 0, so gaps are informative and duplicates or out-of-order arrivals are a warning; --strict also fails on those, --self-test runs the built-in checks; exits 1 on a corrupt payload, e.g. `just mqtt-seq-check --duration 600`
+[group('ota')]
+[positional-arguments]
+mqtt-seq-check *args:
+    python3 -I scripts/mqtt-seq-check.py "$@"
+
+# summarise the local mosquitto log (target/mosquitto/mosquitto.log, read-only) since SINCE (unix epoch, HH:MM today, or YYYY-MM-DD HH:MM[:SS]) with an optional client-id or IP filter; exits 1 on an MQTT protocol error or malformed packet, e.g. `just mosquitto-report 08:00 idf-mqtts-a12ac5`
+[group('ota')]
+[positional-arguments]
+mosquitto-report since *args:
+    python3 -I scripts/mosquitto-log-report.py "$@"
+
 # Port: LOCAL_HAWKBIT_PORT (default 18090), loopback only; the in-memory state is lost on `down`.
 # `up` prints the DDI_MGMT_* values to export for the `ddi-*` recipes.
 [doc('manage the local hawkBit 1.2.0 DDI server in Docker: just hawkbit up | down | status | restart')]
@@ -1030,7 +1049,7 @@ act job="":
 release-publish-validate:
     scripts/release-validate.sh
 
-# check semver compatibility against v0.7.0 tag (tool-checkable crates only; manual review for cross-target crates)
+# check semver compatibility against v0.8.0 tag (tool-checkable crates only; manual review for cross-target crates)
 [group('release')]
 semver:
     scripts/release-semver-check.sh

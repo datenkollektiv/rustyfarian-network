@@ -1,0 +1,64 @@
+# TLS heap and stack measurement (ADR 028, "Heap for `mqtts://`") on the C3 Super Mini, ESP-IDF tier: the release image idf_c3_ddi_tls.
+# The ESP-IDF tier has no measurement image: the release image logs the heap and stack marks itself, the status line every 30 s
+# (`worker stack min free`, `download stack min free`, `heap min free`, `largest block`, `main stack min free`) and one line before every restart
+# (`[app] restart: caller stack min free`, which on a successful update is the `ota-download` thread).
+# The MQTT handshake is not logged as a duration: the steps capture the timestamps of `[mqtt] connecting to` and `[mqtt] connected`,
+# so the difference is the TCP connect, the TLS handshake and the CONNACK together (the esp-hal tier logs the handshake alone).
+# The steps follow `c3/ddi-tls-idf` and add those captures; bench/runbook/ddi-tls-measure.md is the order of the runs.
+# No host steps, so the remote bench can run it; the host side and the build variables are those of `c3/ddi-tls-idf`:
+#   just ddi-bundle idf_c3_ddi_tls "$V"; just ddi-publish idf_c3_ddi_tls "$V"; just ddi-target-reset
+#   FIRMWARE_VERSION=1.0.0 just pi-submit c3 idf_c3_ddi_tls --check ddi-tls-measure-idf --wait
+#   once the start line is up, from a second terminal: just ddi-assign idf_c3_ddi_tls "$V"
+# The clock comes from esp-idf-svc `EspSntp`; missing the 20 s head start is a FAIL here.
+# The rejects are those of `c3/ddi-tls-idf`, with the `reject_core` alternatives of the bench family added.
+examples = ["idf_c3_ddi_tls"]
+
+[[step]]
+say = "1.0.0 starts on c3-supermini with an https:// base URL and the mqtts:// nudge"
+arm = false       # printed during the reset, before the step
+expect = 'DDI example 1\.0\.0 starting on c3-supermini \(esp32c3\): .*mqtt=mqtts://\S+ .*base_url=https://'
+reject = '\[app\] refusing to start|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 60
+
+[[step]]
+say = "Check the signal of the joined AP (warns below -75 dBm)"
+expect = 'link up #1(?! .*rssi -(7[6-9]|[89]\d) dBm)'
+reject = 'rssi -(7[6-9]|[89]\d) dBm|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 90
+optional = true
+arm = false
+
+[[step]]
+say = "EspSntp sets the wall clock within the 20 s head start, before the first TLS connect, then the nudge topic is registered"
+arm = false
+expect = ['\[app\] SNTP started, clock set', '\[app\] nudge topic \S+ registered']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|clock not set after \d+ s|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 120     # Wi-Fi may take up to 60 s, then the clock
+
+[[step]]
+say = "The MQTT session connects over mqtts:// and its connected line is timed (its connecting line can come before the nudge line, so the runbook reads that timestamp from the job log)"
+arm = false
+expect = 'I \((?P<mqtt_connected_ms>\d+)\) \S+: \[mqtt\] connected \('
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|\[app\] refusing to start|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 120
+
+[[step]]
+say = "The pre-assigned update is admitted, downloaded over https://, activated, and the restart logs the download stack and heap minimums"
+arm = false
+expect = ['\[ota\] deployment \d+ admitted: version (?P<next_v>\d+\.\d+\.\d+)', 'DDI download from https://', '\[ota\] action \d+: boot slot selected; restarting in \d+ ms', '\[app\] restart: caller stack min free (?P<download_stack>\d+) B, heap free (?P<restart_heap_free>\d+) B, heap min free (?P<restart_heap_min>\d+) B']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 600
+
+[[step]]
+say = "The update boots, sets its clock again, turns healthy with mqtts:// up, and its verdict is delivered"
+arm = false
+expect = ['DDI example (?P=next_v) starting on c3-supermini', '\[app\] SNTP started, clock set', '\[ota\] image (?P=next_v) is healthy; the slot is marked valid', '\[ota\] verdict for action \d+ delivered; the action is closed']
+reject = 'refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 240
+
+[[step]]
+say = "The updated image keeps running: its status line shows mqtts:// connected, the heap minimum, the largest free block and the main stack minimum"
+arm = false
+expect = '\[app\] DDI: .*mqtt connected true, .*heap free \d+ B, heap min free (?P<after_heap_min>\d+) B, largest block (?P<after_largest_block>\d+) B, main stack min free (?P<after_main_stack>\d+) B'
+reject = 'mqtt connected false|admitted: version|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|TRANSPORT_STALLED|transport stalled|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+timeout = 90      # the status line repeats every 30 s

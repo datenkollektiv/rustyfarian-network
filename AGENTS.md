@@ -83,6 +83,9 @@ just run <name>            # flash + serial monitor
 just save-image <name> <file>  # build + save the merged whole-flash image (repo bootloader at 0x0); the bench `image` command for `rustyfarian-bench submit`
 just pi-submit <board> <name> [--wait]  # remote bench check (pinned rustyfarian-bench submit); URL, token and CA from the secrets file
 just bench <target>        # guided on-device check via the pinned rustyfarian-bench release (bench/README.md); interactive, the operator runs it
+just mqtts-squeeze [port] [rcvbuf] [stall_every] [stall_for] [rate]  # squeeze relay for the TLS heap and stack measurement (ADR 028): listens on port (default 8445), stalls the device's reads and forwards to the broker's TLS listener on 8448
+just mqtt-seq-check *args  # check the measure MQTT sequence stream (bench-measure/# on plain 1883) until --duration SECS, e.g. `just mqtt-seq-check --duration 600`
+just mosquitto-report since *args  # summarise the local broker log since HH:MM or an epoch, with an optional client-id filter; exits 1 on an MQTT protocol error
 just mqtt-watch [target] [seconds]  # timestamped broker watch; target hal (default), idf, all, a client id or a filter; seconds bounds the run
 just portal-save <host> <extras> <key_len> <value_len>  # post the provisioning form with x_* extras to a running SoftAP portal (positional args)
 just ci-fmt ci-deny ci-test ci-clippy ci-audit  # CI host jobs on stable (RUSTUP_TOOLCHAIN=stable); ci-check, ci-check-sta-only, ci-clippy-idf, ci-clippy-hal, ci-build-examples need the ESP toolchain

@@ -1,10 +1,10 @@
-//! Shared body of the bare-metal DDI OTA examples (`hal_c3_ddi`, `hal_c6_ddi`, and the TLS acceptance images `hal_c3_tls_acceptance`, `hal_c6_tls_acceptance`), the esp-hal twin of the ESP-IDF tier's `examples/common/ddi_app.rs`.
+//! Shared body of the bare-metal DDI OTA examples (`hal_c3_ddi`, `hal_c6_ddi`, the release images `hal_c3_ddi_tls`, `hal_c6_ddi_tls`, `hal_esp32s3_ddi_tls`, and the TLS acceptance images `hal_*_tls_acceptance`), the esp-hal twin of the ESP-IDF tier's `examples/common/ddi_app.rs`.
 //!
 //! Each example includes this file with `#[path = "common/ddi_app.rs"] mod ddi_app;` next to `#[path = "common/env.rs"] mod env;` (the shared Wi-Fi and MQTT settings), sets up the heap and the scheduler, names its board and calls [`run`]; the chip comes from the build target (`TARGET_CHIP`).
 //! The configuration is compiled in through `option_env!` (the table is in each example's module docs).
 //! The one trust anchor of an `https://` base URL is compiled in too: the build script copies the PEM file `DDI_CA_CERT` names into the image, and no runtime input can replace it.
-//! Each example names its nudge transport at its entry point ([`Nudge`]), never through a Cargo feature, so a build with every feature keeps each example's transport: every example here stays on plain `mqtt://` and `MQTT_PORT`, and `Nudge::Tls` (with `mqtt-tls`) opens `mqtts://` on `MQTTS_PORT`, verified against the same anchor, as `idf_c3_ddi_tls` and `idf_c6_ddi_tls` do, so one `.env` serves both.
-//! An `mqtts://` session waits for the wall clock (`tls::set_wall_clock`), which only the TLS acceptance images set so far.
+//! Each example names its nudge transport at its entry point ([`Nudge`]), never through a Cargo feature, so a build with every feature keeps each example's transport: the lab and acceptance examples stay on plain `mqtt://` and `MQTT_PORT`, and `Nudge::Tls` (the `hal_*_ddi_tls` images) (with `mqtt-tls`) opens `mqtts://` on `MQTTS_PORT`, verified against the same anchor, as `idf_c3_ddi_tls` and `idf_c6_ddi_tls` do, so one `.env` serves both.
+//! An `mqtts://` session waits for the wall clock (`tls::set_wall_clock`): the `hal_*_ddi_tls` images set it from SNTP in their `before_runtime` step (`NTP_SERVER`, parsed with the other build-time values for `Nudge::Tls`) and keep it in sync, the TLS acceptance images from the build.
 //! No credential is ever logged: the token and the passwords are read where they are used and never stored in a struct that is logged, and the base URL is logged without userinfo, query or fragment.
 //!
 //! A start that fails, a missing or invalid value included, logs one `[app] refusing to start` line and restarts the device after 5 s through the restart callback.
@@ -12,9 +12,9 @@
 //! Wi-Fi gets until the health policy's failure deadline (counted from boot) to come up.
 //!
 //! Hook order of the DDI runtime, as on the ESP-IDF tier: `DdiRuntime::new` (validates every DDI setting before anything touches the store or the radio), `open_records` before Wi-Fi, `DdiRuntime::start` once Wi-Fi is up (its `DdiRunner` spawned as a task), `run_health_policy` on the main task.
-//! The example's `before_runtime` step runs once Wi-Fi is up, before MQTT and `DdiRuntime::start`: nothing in the DDI examples, the acceptance checks in the TLS acceptance images; an error from it refuses the start like a missing value.
+//! The example's `before_runtime` step runs once Wi-Fi is up, before MQTT and `DdiRuntime::start`: nothing in the lab DDI examples, the SNTP wall clock in the `hal_*_ddi_tls` images, the acceptance checks in the TLS acceptance images; an error from it refuses the start like a missing value.
 //! The app owns the rest: it subscribes the nudge topic through `MqttHandle::subscribe` and hands every inbound topic to `DdiNudge::on_message` from its receive loop, supplies the health predicate (Wi-Fi ready and MQTT connected) and the restart callback, the only place the device is ever reset.
-//! This tier has no wall clock (no SNTP), so feedback carries no timestamp.
+//! Feedback carries no timestamp on this tier.
 
 use alloc::format;
 use alloc::string::String;
@@ -25,6 +25,7 @@ use embassy_net::Stack;
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 use esp_radio::wifi::Interface;
 use juggler::ota::UrlForLog;
+use juggler::sntp::NtpServer;
 use rustyfarian_esp_hal_network::mqtt::{MqttBuilder, MqttConfig, MqttHandle, MqttRunner, QoS};
 use rustyfarian_esp_hal_network::ota::ddi::{
     open_records, DdiNudge, DdiRunner, DdiRuntime, DdiSettings, DdiToken, DdiTransportConfig,
@@ -57,7 +58,7 @@ const DEFAULT_MQTTS_PORT: u16 = 8883;
 #[derive(Clone, Copy)]
 pub enum Nudge {
     /// Plain `mqtt://` on `MQTT_PORT` (the lab examples and the TLS acceptance images).
-    // Unused by the TLS examples, which include this file too.
+    // Unused by the `hal_*_ddi_tls` images, which include this file too.
     #[allow(dead_code)]
     Plain,
     /// `mqtts://` on `MQTTS_PORT`, verified against the compiled-in trust anchor (the TLS examples, which need `mqtt-tls`).
@@ -73,6 +74,17 @@ impl Nudge {
             Nudge::Plain => "mqtt",
             #[cfg(feature = "mqtt-tls")]
             Nudge::Tls => "mqtts",
+        }
+    }
+
+    /// The NTP server of the image: `Tls` is the release path, which sets its wall clock from `NTP_SERVER` (`common/sntp.rs`), so the value is parsed here, before the boot is recorded; `Plain` images use no SNTP.
+    fn ntp_server(self) -> Result<Option<NtpServer<'static>>, String> {
+        match self {
+            Nudge::Plain => Ok(None),
+            #[cfg(feature = "mqtt-tls")]
+            Nudge::Tls => NtpServer::parse(crate::env::NTP_SERVER)
+                .map(Some)
+                .map_err(|e| format!("NTP_SERVER '{}' refused: {e}", crate::env::NTP_SERVER)),
         }
     }
 
@@ -142,6 +154,8 @@ struct BuildConfig {
     base_url: &'static str,
     controller_id: &'static str,
     version: Version,
+    /// The NTP server of a `Tls` image, `None` for a `Plain` one.
+    ntp: Option<NtpServer<'static>>,
 }
 
 impl BuildConfig {
@@ -156,6 +170,7 @@ impl BuildConfig {
         let version_text = required("FIRMWARE_VERSION", option_env!("FIRMWARE_VERSION"))?;
         let version = Version::parse(version_text)
             .map_err(|e| format!("FIRMWARE_VERSION is not MAJOR.MINOR.PATCH: {e}"))?;
+        let ntp = nudge.ntp_server()?;
         Ok(Self {
             ssid,
             mqtt_host,
@@ -163,6 +178,7 @@ impl BuildConfig {
             base_url,
             controller_id,
             version,
+            ntp,
         })
     }
 }
@@ -216,6 +232,8 @@ fn restart_device() {
 /// The whole example: `boot` is the `Instant` captured right after the scheduler started, `board` the name the configData reports, `nudge_via` the transport of the nudge session, `before_runtime` the example's step once Wi-Fi is up (see the module docs).
 ///
 /// It never returns: a failed start logs the refusal and restarts the device (see the module docs).
+// Unused by the TLS heap and stack measurement images, which call `run_with`.
+#[allow(dead_code)]
 pub async fn run(
     spawner: Spawner,
     boot: Instant,
@@ -225,8 +243,48 @@ pub async fn run(
     flash: esp_hal::peripherals::FLASH<'static>,
     before_runtime: impl AsyncFnOnce(Stack<'static>) -> Result<(), String>,
 ) -> ! {
-    let restart: RestartFn = restart_device;
-    let error = match app(spawner, boot, board, nudge_via, wifi, flash, before_runtime).await {
+    run_with(
+        spawner,
+        boot,
+        board,
+        nudge_via,
+        wifi,
+        flash,
+        before_runtime,
+        restart_device,
+        |_, _, _| {},
+    )
+    .await
+}
+
+/// [`run`] with two extra steps, for the TLS heap and stack measurement images (`examples/common/measure.rs`): `restart` replaces the restart callback (the one place the device is reset, so an image can print a summary first), and `after_start` runs once the nudge session is built, with the spawner, the MQTT handle and the controller id.
+///
+/// The release images call [`run`], which passes [`restart_device`] and a closure that does nothing.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_with(
+    spawner: Spawner,
+    boot: Instant,
+    board: &'static str,
+    nudge_via: Nudge,
+    wifi: esp_hal::peripherals::WIFI<'static>,
+    flash: esp_hal::peripherals::FLASH<'static>,
+    before_runtime: impl AsyncFnOnce(Stack<'static>) -> Result<(), String>,
+    restart: RestartFn,
+    after_start: impl FnOnce(Spawner, MqttHandle, &'static str),
+) -> ! {
+    let error = match app(
+        spawner,
+        boot,
+        board,
+        nudge_via,
+        wifi,
+        flash,
+        before_runtime,
+        restart,
+        after_start,
+    )
+    .await
+    {
         Ok(never) => match never {},
         Err(error) => error,
     };
@@ -243,7 +301,8 @@ pub async fn run(
 
 /// The start and the main loop; returns only with the error that stopped the start.
 ///
-/// The DDI runtime gets [`restart_device`] as its restart callback, the one [`run`] calls after a refusal.
+/// The DDI runtime gets `restart` as its restart callback, the one [`run_with`] calls after a refusal.
+#[allow(clippy::too_many_arguments)]
 async fn app(
     spawner: Spawner,
     boot: Instant,
@@ -252,18 +311,24 @@ async fn app(
     wifi: esp_hal::peripherals::WIFI<'static>,
     flash: esp_hal::peripherals::FLASH<'static>,
     before_runtime: impl AsyncFnOnce(Stack<'static>) -> Result<(), String>,
+    restart: RestartFn,
+    after_start: impl FnOnce(Spawner, MqttHandle, &'static str),
 ) -> Result<Infallible, String> {
     let config = BuildConfig::from_build(nudge_via)?;
     let unhealthy = demo_unhealthy()?;
     log::info!(
-        "DDI example {} starting on {board} ({TARGET_CHIP}): ssid={} mqtt={}://{}:{} controller_id={} base_url={}",
+        "DDI example {} starting on {board} ({TARGET_CHIP}): ssid={} mqtt={}://{}:{} controller_id={} base_url={}{}",
         config.version,
         config.ssid,
         nudge_via.scheme(),
         config.mqtt_host,
         config.mqtt_port,
         config.controller_id,
-        UrlForLog(config.base_url)
+        UrlForLog(config.base_url),
+        config
+            .ntp
+            .map(|server| format!(" ntp={server}"))
+            .unwrap_or_default()
     );
 
     // Every check that can refuse the build-time configuration runs before the boot is recorded.
@@ -278,7 +343,7 @@ async fn app(
         Some(anchor) => transport.with_trust_anchor(anchor),
         None => transport,
     };
-    let runtime = DdiRuntime::new(settings, transport, restart_device)
+    let runtime = DdiRuntime::new(settings, transport, restart)
         .map_err(|e| format!("DDI runtime refused: {e}"))?;
     let nudge = runtime.nudge();
 
@@ -332,6 +397,7 @@ async fn app(
         .map_err(|e| format!("the nudge topic cannot be subscribed: {e}"))?;
     spawner.spawn(nudge_task(mqtt, nudge).unwrap());
     log::info!("[app] nudge topic {} registered", nudge.topic());
+    after_start(spawner, mqtt, config.controller_id);
 
     let (handle, ddi_runner) = runtime
         .start(records, stack)

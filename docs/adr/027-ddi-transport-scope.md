@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-11-20).
+Accepted (2026-12-01); proposed 2026-11-20.
 Supersedes [ADR 011](011-ota-crate-hosting-and-transport.md) decision 2 in part, for the DDI transport only.
 Builds on [ADR 018](018-ota-consumer-runtime-in-library.md), [ADR 022](022-tier-parity-one-async-api.md) and [ADR 023](023-shared-logic-ladder.md).
 
@@ -104,6 +104,11 @@ ADR 023 decision 10 applies: each method is one endpoint with no decisions.
 - 2026-11-28: the `mqtts://` nudge with the compiled-in CA also ships in 0.9.0 on both tiers, and the earlier sentence that TLS lands in 0.8.0 or in the next minor release is superseded.
 - 2026-11-26: the anchor is one CA certificate; the pinned-server-key form is not offered.
 - Until TLS lands, the DDI client ships only under the plain-HTTP lab opt-in and is not documented as ready outside a lab.
+- 2026-12-01: both tiers serve HTTPS on hardware, because the bench checks `c3/ddi-tls-hal`, `c3/ddi-tls-idf`, `c6/ddi-tls-hal`, `c6/ddi-tls-idf` and `s3/ddi-tls-hal` each passed 6/6 on the release images `idf_c3_ddi_tls`, `idf_c6_ddi_tls`, `hal_c3_ddi_tls`, `hal_c6_ddi_tls` and `hal_esp32s3_ddi_tls`.
+  Those runs were updates over `https://` with the compiled-in trust anchor and the `mqtts://` nudge.
+  The sentence beginning "Until TLS lands, the DDI client ships only under the plain-HTTP lab opt-in" no longer applies.
+  Plain HTTP stays the `ota-ddi-insecure-http` lab opt-in that release images leave out.
+- 2026-12-01: the ESP-IDF transport runs one DDI TLS session at a time, like the esp-hal transport, so a poll that finds a download holding the session is refused and retried in the retry wait.
 - Release images keep `CONFIG_LOG_MAXIMUM_LEVEL` at INFO or below and leave `CONFIG_MBEDTLS_DEBUG` off.
 - ESP-IDF v6.1 `esp_http_client` prints the whole request header block, `Authorization` included, at DEBUG.
 
@@ -156,8 +161,13 @@ The ADR 011 reasons for keeping the MQTT wire's HTTP internal and plain still ho
 - The sync and async parity gap is recorded here, and it departs from ADR 022 decisions 2 and 3 for the DDI transport.
 - The esp-hal `download` must also settle how the TCP socket is supplied, because the esp-hal precedent `EspHalOtaManager::fetch_and_apply_cancellable` takes a `TcpSocket` (2026-11-24: that precedent was removed with the esp-hal pull updater).
 - The heap headroom for one HTTPS session and one MQTTS session on C3 and C6 is not measured yet (open question in the feature doc).
+- 2026-12-01: after an update with `mqtts://` up, the free heap is 56,748 B on C3, 54,552 B on C6 and 56,688 B on S3 (esp-hal, 136 KiB heaps), and 94,196 B on C3 and 199,452 B on C6 (ESP-IDF).
+  The lowest status line seen during an esp-hal download (a 30 s sample, not the minimum) was 26,560 B on C6 and 30,344 B on S3.
+  2026-12-01: the ESP-IDF transport also runs one DDI TLS session at a time; the ESP-IDF figures above come from the runs before that rule, and the C3 measurement after it is in the feature doc.
+  S4 still measures the minimum and the handshake peak.
 - The token copies made inside esp-idf-svc are freed but not zeroed.
-- Unauthenticated SNTP can still move the clock back after the build-time floor, so the floor is not a hard guarantee.
+- The clock floor is the fixed 2024-01-01 constant (`WALL_CLOCK_FLOOR_SECS`), not the build date, and SNTP is unauthenticated.
+  Since 2026-12-02 the esp-hal SNTP helper refuses a re-sync that steps the clock back more than 5 s, but the first answer of a boot is unauthenticated, and the ESP-IDF tier's re-syncs are not bounded.
 
 ### Neutral
 

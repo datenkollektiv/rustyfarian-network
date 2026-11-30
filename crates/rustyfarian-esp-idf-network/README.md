@@ -15,9 +15,12 @@ Domain features are opt-in; `default = []` means you explicitly declare which do
 |:---------------|:---------------------------------------------------------------|:------------------------|:-------------|:-----------------------------------------------------------|
 | `wifi`         | Wi-Fi STA/AP manager, LED status feedback                      | `wifi`                  | All          | Blocking and async API; includes softAP lifecycle.         |
 | `mqtt`         | MQTT client with builder and automatic reconnection            | `mqtt`, `std`           | All          | Requires `wifi` for bootstrap (compile-checked).           |
+| `mqtt-tls`     | `mqtts://` verified against one compiled-in CA                 | via `mqtt`              | All          | Experimental; see [HTTPS and `mqtts://`](#https-and-mqtts). |
 | `lora`         | SX1262 radio driver, LoRaWAN OTAA/ADR support                  | `lora`                  | All          | Firmware selects one `critical-section` provider (below).  |
 | `espnow`       | ESP-NOW peer-to-peer messaging, broadcast mode                 | `espnow`                | All          | No Wi-Fi required; works in AP or isolation.               |
 | `ota`          | OTA boot-slot control (mark valid, roll back), record store    | `ota`                   | All          | Blocking API; downloads need `ota-ddi` (ADR 027).          |
+| `ota-ddi`      | DDI OTA client (transport, runtime, MQTT nudge hook)           | `ota-ddi`               | All          | Experimental; HTTPS by default, implies `ota`.             |
+| `ota-ddi-insecure-http` | Lab opt-in for an `http://` DDI base URL              | via `ota-ddi`           | All          | Leave out of release images.                               |
 | `provisioning` | SoftAP captive-portal Wi-Fi and device credential provisioning | `provisioning`          | All          | Requires `wifi` feature; NVS credential store.             |
 
 **Special notes:**
@@ -121,6 +124,41 @@ while !mqtt.is_connected() {
     std::thread::sleep(std::time::Duration::from_millis(100));
 }
 ```
+
+## HTTPS and `mqtts://`
+
+The DDI transport (`ota-ddi`) and the MQTT client (`mqtt-tls`) verify their server against one CA certificate compiled into the image ([ADR 027](https://github.com/datenkollektiv/rustyfarian-network/blob/main/docs/adr/027-ddi-transport-scope.md), [ADR 028](https://github.com/datenkollektiv/rustyfarian-network/blob/main/docs/adr/028-esp-hal-ddi-tls-stack.md)).
+Both check the server's host name and never fall back to plain `http://` or `mqtt://`; the DDI transport also requires TLS 1.2 or later.
+
+mbedTLS ignores certificate dates unless the image enables them, and the option is off by default in ESP-IDF.
+Add it to your workspace-root `sdkconfig.defaults`:
+
+```text
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+```
+
+Without it, `MqttBuilder::build` refuses the trust anchor and the DDI transport refuses an `https://` base URL.
+
+`TrustAnchor::from_pem` takes exactly one PEM `CERTIFICATE` block with a trailing NUL, so a bundle, a chain or a private key is refused.
+The same anchor serves both clients: `MqttBuilder::with_trust_anchor` for the broker and `DdiTransportConfig::with_trust_anchor` for the DDI server.
+
+```rust
+use esp_idf_svc::sntp::EspSntp;
+use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, MqttConfig, TrustAnchor};
+
+const CA_PEM: &str = concat!(include_str!("ca.pem"), "\0");
+
+let anchor = TrustAnchor::from_pem(CA_PEM.as_bytes())?;
+let sntp = EspSntp::new_default()?;
+
+let mqtt = MqttBuilder::new(MqttConfig::new("broker.example.com", 8883, "my-device"))
+    .with_trust_anchor(anchor)
+    .build(&wifi)?;
+```
+
+Every TLS connect waits until the wall clock is set, so start SNTP after Wi-Fi and keep the `EspSntp` value alive.
+An unset clock delays the connect; it never skips the certificate date check.
+The examples `idf_c3_ddi_tls` and `idf_c6_ddi_tls` show the full DDI wiring with an `https://` base URL and the `mqtts://` nudge.
 
 ## Example: SX1262 LoRa with OTAA Join
 

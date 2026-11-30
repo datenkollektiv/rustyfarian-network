@@ -33,16 +33,6 @@ pub use clock::set_wall_clock;
 ))]
 pub(crate) use clock::wall_clock_secs;
 #[cfg(all(
-    feature = "ota-ddi",
-    any(
-        feature = "esp32c3",
-        feature = "esp32c6",
-        feature = "esp32",
-        feature = "esp32s3"
-    )
-))]
-pub(crate) use instance::GateError;
-#[cfg(all(
     feature = "mqtt-tls",
     any(
         feature = "esp32c3",

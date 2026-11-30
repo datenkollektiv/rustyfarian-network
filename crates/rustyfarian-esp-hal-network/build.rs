@@ -49,6 +49,8 @@ fn main() {
     // (`hal_*_mqtts_acceptance`, ADR 028).
     println!("cargo:rerun-if-env-changed=MQTTS_PORT");
     println!("cargo:rerun-if-env-changed=MQTTS_ACCEPT_REFUSAL");
+    // The publish period of the TLS heap and stack measurement images (`hal_*_ddi_tls_measure`, `examples/common/measure.rs`).
+    println!("cargo:rerun-if-env-changed=MEASURE_PUBLISH_MS");
     // The NTP server of the `hal_*_sntp` examples (`examples/common/sntp.rs`).
     println!("cargo:rerun-if-env-changed=NTP_SERVER");
     // Wi-Fi credentials used by the connectivity examples.

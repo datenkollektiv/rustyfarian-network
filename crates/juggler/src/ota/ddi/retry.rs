@@ -122,6 +122,24 @@ pub fn decide_download_retry(
     DownloadRetry::Retry { wait }
 }
 
+/// Whether the nudge bell rings after a download attempt ended.
+///
+/// A request the DDI transport turned away because the download held its one TLS session (`deferred`) is not retried by the worker, so when the attempt then failed (`attempt_failed`) the retry wait gets an early poll.
+/// A successful attempt restarts the device, which polls anyway.
+/// The caller reads and clears its deferred flag on every attempt first, then asks this rule, so a flag set during a successful attempt never carries into the next one.
+///
+/// ```
+/// use juggler::ota::ddi::nudge_after_attempt;
+///
+/// assert!(nudge_after_attempt(true, true));
+/// assert!(!nudge_after_attempt(true, false));
+/// assert!(!nudge_after_attempt(false, true));
+/// ```
+#[must_use]
+pub const fn nudge_after_attempt(deferred: bool, attempt_failed: bool) -> bool {
+    deferred && attempt_failed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +316,13 @@ mod tests {
         assert!(is_transient_download_error(&OtaError::DownloadFailed {
             status: 413
         }));
+    }
+
+    #[test]
+    fn a_deferred_request_rings_the_bell_only_after_a_failed_attempt() {
+        assert!(nudge_after_attempt(true, true));
+        assert!(!nudge_after_attempt(true, false));
+        assert!(!nudge_after_attempt(false, true));
+        assert!(!nudge_after_attempt(false, false));
     }
 }

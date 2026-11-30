@@ -114,6 +114,11 @@ Fix: `just setup clang`; the hal ota-ddi recipes take `CLANG_PATH` from `scripts
 0.4.0 split `MBEDTLS_SSL_SERVER_NAME_INDICATION` out of the TLS core set; `ClientSessionConfig::server_name` still verifies the certificate, so only a name-based virtual host notices.
 Fix: keep `tls-sni` next to `hook-wall-clock` in the workspace pin.
 
+**An ESP-IDF handshake that fails with `-0x2700` (`MBEDTLS_ERR_X509_CERT_VERIFY_FAILED`) can be an allocation failure inside signature verification.**
+In IDF v6.1's mbedTLS a failed allocation during certificate signature verification sets `MBEDTLS_X509_BADCERT_NOT_TRUSTED`, so the handshake reports -0x2700 where an allocation failure elsewhere reports -0x7F00.
+esp-tls prints the verify flags only when it keeps the peer certificate (`CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE`), which the workspace images leave unset, so the log cannot separate heap starvation from a real verify failure.
+Fix: count the TLS sessions open at the failure and read the heap minimum before blaming the certificate; the 2026-12-01 C3 failure had three sessions open (esp-mqtt, a download and a poll), and the ESP-IDF DDI tier now runs one DDI session at a time (`ota/ddi/slot.rs`).
+
 **A job-level `env:` in a GitHub workflow cannot read the `runner` context.**
 `ESP_CLANG_INSTALL_DIR: ${{ runner.temp }}/...` makes the whole workflow invalid (`Unknown Variable Access runner`), and a YAML parser does not see it.
 Fix: use a `~` path in the step's `with:`, and run `just act <job>` after every workflow edit.
@@ -169,7 +174,7 @@ The TCP and DNS sources of `embassy-net` 0.8.0 and 0.9.1 are identical, and no f
 
 **`smoltcp` 0.12 to 0.13 changes TCP timing, not just the API.**
 Retransmit backoff follows RFC 6298, the retransmit timer restarts on new ACKs, zero-window probes are sent, bytes outside the receive window are rejected, and a socket whose local IP is no longer assigned closes.
-These can shift `TcpSocket::flush`, `set_timeout` and the MQTT stall deadline, so the bench (G13) must confirm them before they are relied on.
+These can shift `TcpSocket::flush`, `set_timeout` and the MQTT stall deadline, so the hardware run of the esp-hal images on HEAD (B4, its smoltcp 0.13 TCP timing check) must confirm them before they are relied on.
 
 **`sntpc-net-embassy` 0.11 binds `embassy-net` 0.9, and the SNTP helper needs one UDP socket slot per attempt.**
 The helper uses the slot from `STA_SOCKET_COUNT` (3 plus 1 with `mqtt-tls`) and drops it after each attempt, so an image that holds its own UDP socket at the same time needs a larger `StackResources`.
@@ -219,7 +224,7 @@ esp-radio's `WIFI_CONNECT_AP_BY_SIGNAL` only applies to all-channel scans; the `
 **Mbed TLS (`mbedtls-rs`) links into an esp-hal image without a libc shim while `esp-radio` is in the image — see ADR 028 "Link check (2026-11-28)".**
 `calloc`/`free` come from `esp-alloc` `compat`, `snprintf`/`vsnprintf` from `libprintf.a` of `esp-wifi-sys-<chip>`, `puts`/`putchar` from `esp-radio`'s linker `PROVIDE` aliases, `str*`/`mem*` from the ROM scripts of `esp-rom-sys`.
 A `#[no_mangle]` `snprintf` or `puts` of our own silently replaces the one the Wi-Fi blobs call, and a second `calloc` is a duplicate symbol.
-Fix: add no shim, keep `wifi` on next to `ota-ddi`, and check with `just link-tls-hal` plus `llvm-nm` on the ELF.
+Fix: add no shim, keep `wifi` on next to `ota-ddi`, and check with `just build-example hal_c3_ddi_tls` plus `llvm-nm` on the ELF.
 
 **An esp-hal `Trng` that is alive when the last `WifiController` is dropped panics the firmware with `TRNG cannot be disabled while it's in use`.**
 `esp-radio` calls `TrngSource::decrease_entropy_source_counter` at Wi-Fi deinit under its own semaphore, and esp-hal asserts there that no `Trng` is alive, so neither a `static` `Trng` nor one held inside a critical section is safe (read from the sources, not run on hardware).
@@ -275,8 +280,40 @@ A copy outside the RAM disk keyed by chip and IDF version is unimplemented; keep
 Looks like a hang with no panic or reboot; the line appears at the start of the next boot.
 Fix: `esp_idf_svc::sys::fsync(1)` after the last line, then a heartbeat.
 
+**A line logged right before `esp_hal::system::software_reset()` can be lost entirely.**
+Logging only hands the bytes to the console FIFO, and a reset drops what the host has not read yet.
+The S3 measurement image lost its `[measure] summary` line and the end of the line before it, so the bench check timed out although the update succeeded.
+Fix: wait about 100 ms after the last line before the reset (`RESTART_DRAIN_MS` in `crates/rustyfarian-esp-hal-network/examples/common/measure.rs`).
+
 **An ESP32-C6-DevKitC-1's USB single-serial socket can fail every espflash flash-stub `MemData` command with `Other (0x1)` while its native USB-JTAG socket works.**
 No-stub writes also needed a lower baud and left erase and runner detection unsupported; switch to the native USB-C socket and use the normal helpers instead of adding tooling workarounds.
+
+---
+
+## Remote Bench (`rustyfarian-bench` jobs)
+
+**A remote bench job writes an image by its partition table, so the saved image's `0xFF` padding never blanks `nvs` or the empty OTA slot.**
+Bootloader, table and every `app` partition are written without their trailing `0xFF`, `otadata` is erased, and every other `data` partition is left alone.
+An OTA check therefore starts from the records and the inactive-slot image of earlier jobs, of either tier.
+Fix: none on the client yet; a per-check partition erase is requested from rustyfarian-bench, and `bench/runbook/ddi-tls.md` covers the reruns.
+
+**The esp-hal record store's lost-record finding is acknowledged on delivery, and it comes back once per foreign `nvs` sector.**
+After foreign or older records the boot logs `[ota] records: a damaged record may have been newer than the ones in use` or `the OTA records are unreadable; repairing`, and the first offered action is reported 1005 `records_unreadable` without being retrieved.
+`FlashKv::acknowledge_record_loss` runs on delivery, so a `just ddi-target-reset` before it deletes the action and every later boot reports 1005 again.
+`FlashKv::open` re-derives the finding on every boot from flash: it checks only the sector right behind the newest snapshot and the sector the log rotates into next.
+A foreign-data sector there (for example an ESP-IDF NVS page) raises the finding; the next commit erases that one sector and moves the log into it, so the next boot checks the following sector, and each further foreign sector raises it again, one 1005 per boot, even though every boot acknowledged it.
+With 6 `nvs` sectors that is up to 5 boots: on 2026-12-01 the C6 needed five 1005 boots after an ESP-IDF job, the S3 one, and the C3 none (where the ESP-IDF pages land decides).
+A host reproduction (esp-hal log in sector 0, foreign data in sectors 1 to 5) reported the loss on 5 consecutive boots.
+Fix: none on the client yet; a candidate is erasing every orphan sector when the finding is acknowledged.
+Workaround on the bench: wait until `just ddi-action` shows `code=1005`, then reset the target and rerun, and repeat that until a boot logs no `a damaged record may have been newer` line.
+
+**macOS ignores `SO_RCVBUF` for the TCP window it advertises, so a host relay cannot shrink a device's send window there.**
+The advertised window stays at about 100 to 120 KB whether `SO_RCVBUF` is set on the listener, the accepted socket or both, measured with a receiver that does not read and `FIONREAD` on the buffer.
+Fix: the `mqtts-squeeze` relay (`scripts/tcp-squeeze-relay.py`) varies the stall length against a fast sender instead of shrinking the window.
+
+**After a remote job the board keeps running its image, and a DDI image keeps polling under its controller id.**
+An assignment made before the next job is flashed goes to the old image, which installs or refuses it outside the check (1007 `previously_rolled_back` from a stale `rej_ver`), and the check times out on endless `DDI poll answered: Ok` lines.
+Fix: reset the target, submit, and assign only after the new image logs `[app] nudge topic … registered`; a version refused `previously_rolled_back` stays refused on that board until another version passes, so raise the version.
 
 ---
 

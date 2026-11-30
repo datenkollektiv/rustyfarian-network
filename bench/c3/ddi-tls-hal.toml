@@ -1,0 +1,64 @@
+# DDI OTA over HTTPS with the mqtts:// nudge on the C3 Super Mini, esp-hal tier (E3, B4): hal_c3_ddi_tls, the release image (no ota-ddi-insecure-http),
+# boots, sets its wall clock, polls through the lab TLS proxy, downloads the assigned update over https://, activates it, sets the clock again
+# on the new image, connects mqtts:// (part of the health predicate) and marks the slot valid (docs/features/ddi-client-v1.md).
+# The ESP-IDF twin is `c3/ddi-tls-idf`.
+# No host steps, so the remote bench can run it; the host side is prepared by hand before the submission:
+#   just ddi-lab-ca <dns-name> <this machine's IoT-facing IPv4>   (the valid-ip leaf carries that IPv4 as its SAN)
+#   LOCAL_MQTT_TLS=1 just mosquitto up                            (mqtts:// on 8448 with the valid-ip leaf)
+#   DDI_LAB_PROXY_PORT=8443 DDI_LAB_PROXY_RATE=204800 just ddi-proxy-tls valid-ip
+#   source tmp/ddi-tls-c3-vars.sh; export DDI_BASE_URL=https://<ipv4>:8443/DEFAULT DDI_CA_CERT=tmp/ddi-lab-ca/ca.pem MQTT_HOST=<ipv4> MQTTS_PORT=8448
+#   just ddi-bundle hal_c3_ddi_tls "$V"; just ddi-publish hal_c3_ddi_tls "$V"; just ddi-target-reset
+#   FIRMWARE_VERSION=1.0.0 just pi-submit c3 hal_c3_ddi_tls --check ddi-tls-hal --wait   (or just bench c3 ddi-tls-hal --port <port>)
+#   once the start line is up, from a second terminal: just ddi-assign hal_c3_ddi_tls "$V" (the board's last image would take an earlier assignment)
+# The remote bench reaches this machine on TCP 8443-8449 only (router rule), hence both ports; the image must start from a blank otadata.
+# The remote bench keeps `nvs`: after an ESP-IDF job on the board the first run repairs the record store and fails on
+# `the OTA records are unreadable` (1005 for the action); rerun the board block's lines for this example (bench/runbook/ddi-tls.md).
+# The clock comes from `NTP_SERVER` (default pool.ntp.org, UDP 123 from the IoT network); a first SNTP call that fails is a FAIL here,
+# although the image would retry every 60 s in the background.
+# V is any version above 1.0.0 not yet published for this example and controller id (a rebuilt image needs a new one);
+# bench/runbook/ddi-tls.md has the order of the runs.
+# The last step logs the free heap with mqtts:// up after the update, a first reading for S4.
+examples = ["hal_c3_ddi_tls"]
+
+[[step]]
+say = "1.0.0 starts on c3-supermini with an https:// base URL and the mqtts:// nudge"
+arm = false       # printed during the reset, before the step
+expect = 'DDI example 1\.0\.0 starting on c3-supermini \(esp32c3\): .*mqtt=mqtts://\S+ .*base_url=https://'
+reject = '\[app\] refusing to start|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 60
+
+[[step]]
+say = "Check the signal of the joined AP (warns below -75 dBm)"
+expect = 'link up #1(?! .*rssi -(7[6-9]|[89]\d) dBm)'
+reject = 'rssi -(7[6-9]|[89]\d) dBm'
+timeout = 90
+optional = true
+arm = false
+
+[[step]]
+say = "The SNTP helper sets the wall clock before the first TLS connect, then the nudge topic is registered"
+arm = false
+expect = ['\[sntp\] wall clock set to \d+ from \S+', '\[app\] nudge topic \S+ registered']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|\[sntp\] wall clock not set|TLS connects wait for the wall clock|\[mqtt\] mqtts:// attempt skipped|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('   # ESP-ROM / rst: is a reboot
+timeout = 120     # Wi-Fi may take up to 60 s, then the clock
+
+[[step]]
+say = "The pre-assigned update is admitted, downloaded over https:// and activated"
+arm = false
+expect = ['\[ota\] deployment \d+ admitted: version (?P<next_v>\d+\.\d+\.\d+)', 'DDI download from https://', '\[ota\] action \d+: boot slot selected; restarting in \d+ ms']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 600
+
+[[step]]
+say = "The update boots, sets its clock again, turns healthy with mqtts:// up, and its verdict is delivered"
+arm = false
+expect = ['DDI example (?P=next_v) starting on c3-supermini', '\[sntp\] wall clock set to \d+ from \S+', '\[ota\] image (?P=next_v) is healthy; the slot is marked valid', '\[ota\] verdict for action \d+ delivered; the action is closed']
+reject = 'refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 240
+
+[[step]]
+say = "The update keeps running: the status line shows mqtts:// connected and the free heap"
+arm = false
+expect = '\[app\] DDI: .*mqtt connected true, .*heap free \d+ B'
+reject = 'mqtt connected false|admitted: version|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('
+timeout = 60      # the status line repeats every 30 s

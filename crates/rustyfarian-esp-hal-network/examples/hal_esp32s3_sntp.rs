@@ -3,7 +3,7 @@
 //! The helper is `examples/common/sntp.rs`, the body `examples/common/sntp_app.rs`; this file only sizes the heap and starts the scheduler.
 //! It logs `[sntp] wall clock set to <secs> (<civil time>) from <server>`, or the failure of every attempt followed by `[sntp] wall clock not set from <server>: <reason>`.
 //! `hal_c3_sntp` and `hal_c6_sntp` run the same body on the other boards.
-//! The `hal_*_ddi_tls` images (E3, open) are to call the same helper before the first `https://` connect.
+//! The `hal_*_ddi_tls` images call the same helper (`sntp::set_clock_and_keep_syncing`) before the first `https://` connect.
 //!
 //! # Environment variables (set at compile time)
 //!

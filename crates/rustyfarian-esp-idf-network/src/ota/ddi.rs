@@ -53,8 +53,13 @@
 //! - `ota-worker` owns the poll machine, the cancel machine, the verdict sender and every feedback: it polls, retrieves and admits a deployment, answers a cancel and delivers the persisted verdict.
 //! - `ota-download` is spawned per admitted attempt with its own OTA session and its own cancel switch; the worker keeps polling meanwhile, and the offer gate stays closed while the attempt exists.
 //!
-//! Both threads run the mbedTLS handshake of an `https://` base URL on their own stack.
-//! The thread stacks ([`DdiStacks`], 16 KiB each) are provisional until they are measured under TLS on hardware (S4); [`DdiHandle::stack_high_water`] reports what each thread has used.
+//! Both threads run the mbedTLS handshake of an `https://` base URL on their own stack, but the transport holds one DDI TLS session at a time: one mbedTLS session costs about 24 KB of heap, and esp-mqtt over `mqtts://` already holds one.
+//! Every request of the worker (and the pre-reboot `proceeding` of the download thread) takes the one slot, and so does the download for as long as it runs; a request that finds the download holding it is turned away at once with [`DdiTransportError::ServerUnreachable`], logged as deferred, and the download thread then asks for an early poll after a failed attempt (`juggler::ota::ddi::nudge_after_attempt`).
+//! A download that finds a request holding the slot waits for it, and that wait counts against the download's deadline.
+//! Two HTTPS requests (the worker's and the reporter's) take turns before the slot, so the slot turns a request away only for the download; a request waits for its turn for at most what is left of its own deadline (not the per-operation timeout) and connects only with time left ([`juggler::ota::ddi::open_in_turn`]), else it fails with [`DdiTransportError::Timeout`] and reaches no server; the clock gate runs again right before that connect.
+//! Plain HTTP requests take neither the turn nor the slot.
+//! The worker's cancel GET is turned away like any request while the download runs, so a cancel is acknowledged to the server only after the download ended, as on the esp-hal tier.
+//! The thread stacks ([`DdiStacks`], 16 KiB each) were measured under TLS on the C3 and C6 on 2026-12-01 (about 6.6 KB of the download stack and 10 KB of the worker stack left free, `bench/runbook/ddi-tls-measure.md`); [`DdiHandle::stack_high_water`] reports what each thread has used.
 //!
 //! # Health policy
 //!
@@ -70,6 +75,7 @@
 //! [`DdiHandle::nudge_topic`] (also [`DdiRuntime::nudge_topic`], before the start) is the exact topic `rustyfarian/ota/<controller-id>/nudge`; the app registers it with `MqttBuilder::subscribe`, which re-sends it on every connect, and calls [`DdiNudge::on_message`] from its `MqttBuilder::on_message` closure.
 //! The handle only compares the topic, sets a flag and wakes the worker, so it is safe inside the esp-mqtt callback and needs neither the `mqtt` feature nor an `MqttHandle`.
 //! The worker applies the request on its own thread: one early poll, no sooner than 10 s after the last poll started and never while a poll is in flight.
+//! Over `https://` a poll that the running download turned away (the one TLS session) makes the download thread ring the same bell once the attempt has failed.
 //!
 //! # Reboots
 //!
@@ -94,7 +100,10 @@ use esp_idf_svc::http::Method;
 use esp_idf_svc::sys::EspError;
 use esp_idf_svc::tls::X509;
 
-use juggler::ota::ddi::{is_redirect, select_security, ControllerId, EndpointError, ResponseBody};
+use juggler::ota::ddi::{
+    is_redirect, open_in_turn, select_security, ControllerId, EndpointError, ResponseBody,
+    TurnError,
+};
 use juggler::ota::{classify_read_error, read_bounded, UrlForLog};
 
 pub use juggler::ota::ddi::wire::{
@@ -112,11 +121,13 @@ pub use juggler::ota::ddi::{
 
 use super::downloader::{is_read_timeout, set_wait, FirmwareResponse, HTTP_RX_BUFFER_SIZE};
 use super::{wait_for, OtaCancel, OtaError, OtaSession};
+use slot::{SlotGuard, TlsSlot};
 
 mod clock;
 mod download;
 mod handle;
 mod nudge;
+mod slot;
 mod worker;
 
 pub use handle::{DdiHandle, DdiRuntime, DdiRuntimeError, DdiStackMarks};
@@ -183,6 +194,9 @@ pub struct DdiTransport {
     security: TransportSecurity,
     timeout: Duration,
     deadline: Duration,
+    /// One HTTPS request at a time (the worker's and the reporter's), so the TLS slot turns a request away only for the download.
+    request_turn: TlsSlot,
+    tls_slot: TlsSlot,
 }
 
 impl DdiTransport {
@@ -227,6 +241,8 @@ impl DdiTransport {
             security,
             timeout: config.timeout,
             deadline: config.deadline,
+            request_turn: TlsSlot::new(),
+            tls_slot: TlsSlot::new(),
         })
     }
 
@@ -321,8 +337,24 @@ impl DdiTransport {
             OtaError::ForeignOrigin
         })?;
         log::info!("DDI download from {}", UrlForLog(url.as_str()));
+        // The wait for the TLS session of a request counts against the download's deadline: it is handed to the session as time already spent.
+        let entered = Instant::now();
+        let total = session.deadline_total();
+        let (_slot, spent) = match self.security {
+            TransportSecurity::Tls(_) => match self.tls_slot.try_claim() {
+                Some(guard) => (Some(guard), Duration::ZERO),
+                None => {
+                    log::info!("DDI download waits for the TLS session of a request");
+                    match self.tls_slot.claim_within(total) {
+                        Some(guard) => (Some(guard), entered.elapsed()),
+                        None => (None, total.unwrap_or_default()),
+                    }
+                }
+            },
+            TransportSecurity::PlainHttp => (None, Duration::ZERO),
+        };
         let authorization = self.token.authorization();
-        session.fetch_and_apply_with(sha256, Some(size), cancel, |timeout| {
+        session.fetch_and_apply_with(sha256, Some(size), cancel, spent, |timeout| {
             self.connect_gate().map_err(|_| OtaError::ClockNotSet)?;
             open_download(
                 url.as_str(),
@@ -332,6 +364,11 @@ impl DdiTransport {
                 retry_after,
             )
         })
+    }
+
+    /// Returns whether a request was turned away since the last call because the download held the TLS session, and clears the flag.
+    pub(crate) fn take_deferred(&self) -> bool {
+        self.tls_slot.take_deferred()
     }
 
     /// The endpoint every request URL is built from, for the machines that classify server links.
@@ -360,10 +397,14 @@ impl DdiTransport {
             })
     }
 
+    /// The time left of the deadline of a request that began at `start`.
+    fn deadline_left(&self, start: Instant) -> Duration {
+        self.deadline.saturating_sub(start.elapsed())
+    }
+
     /// The wait of the next network operation of a request that began at `start`: the per-operation timeout clipped to the time left of the deadline.
     fn budget(&self, start: Instant) -> Duration {
-        self.timeout
-            .min(self.deadline.saturating_sub(start.elapsed()))
+        self.timeout.min(self.deadline_left(start))
     }
 
     /// Writes a request body in [`WRITE_CHUNK`] pieces, each with the wait clipped to what is left of the deadline of a request that began at `start`.
@@ -393,6 +434,18 @@ impl DdiTransport {
         Ok(())
     }
 
+    /// Takes the TLS slot for a request, or turns the request away while the download holds it (logged, and noted for the nudge after the attempt).
+    fn claim_tls_slot(&self, url: &str) -> Result<SlotGuard<'_>, DdiTransportError> {
+        self.tls_slot.try_claim().ok_or_else(|| {
+            self.tls_slot.note_deferred();
+            log::info!(
+                "[ota] DDI request to {} deferred: the download holds the TLS session",
+                UrlForLog(url)
+            );
+            DdiTransportError::ServerUnreachable
+        })
+    }
+
     /// One request on its own client: pass the clock gate, send, read the status and headers, refuse a redirect, then read the capped body inside the deadline.
     fn request(
         &self,
@@ -403,6 +456,7 @@ impl DdiTransport {
         if body.is_some_and(|b| b.len() > MAX_REQUEST_BYTES) {
             return Err(DdiTransportError::RequestTooLarge);
         }
+        // Checked before the turn too, so a request without a set clock never queues.
         self.connect_gate()?;
         let start = Instant::now();
         let authorization = self.token.authorization();
@@ -416,10 +470,51 @@ impl DdiTransport {
             headers.push(("Content-Length", length));
         }
 
-        let wait = wait_for(self.budget(start));
-        let mut conn = open(method, url, &headers, self.security, wait).map_err(|e| {
-            log::error!("DDI request to {} failed: {:?}", UrlForLog(url), e);
-            head_error(&e)
+        // The clock gate runs again right before the connect: SNTP may have moved the clock below the floor while the request waited for its turn.
+        // The connect's wait is the per-operation timeout clipped to the deadline; the turn itself may take all that is left of the deadline.
+        let connect = |left: Duration| {
+            self.connect_gate()?;
+            open(
+                method,
+                url,
+                &headers,
+                self.security,
+                wait_for(self.timeout.min(left)),
+            )
+            .map_err(|e| {
+                log::error!("DDI request to {} failed: {:?}", UrlForLog(url), e);
+                head_error(&e)
+            })
+        };
+        let left = || self.deadline_left(start);
+        // An HTTPS request waits for its turn within its deadline, then takes the TLS slot; the turn and the slot are bound before the connection, so both are freed after it is closed.
+        // A plain HTTP request needs neither and runs concurrently with the others.
+        let opened = match self.security {
+            TransportSecurity::Tls(_) => open_in_turn(
+                left,
+                |within| self.request_turn.claim_within(Some(within)),
+                |wait| {
+                    let slot = self.claim_tls_slot(url)?;
+                    connect(wait).map(|conn| (Some(slot), conn))
+                },
+            )
+            .map(|(turn, (slot, conn))| (Some(turn), slot, conn)),
+            TransportSecurity::PlainHttp => open_in_turn(
+                left,
+                |_| Some(()),
+                |wait| connect(wait).map(|conn| (None, conn)),
+            )
+            .map(|((), (slot, conn))| (None, slot, conn)),
+        };
+        let (_turn, _slot, mut conn) = opened.map_err(|e| match e {
+            TurnError::Expired => {
+                log::error!(
+                    "DDI request to {} passed its deadline before it connected",
+                    UrlForLog(url)
+                );
+                DdiTransportError::Timeout
+            }
+            TurnError::Open(e) => e,
         })?;
         drop(headers);
         drop(authorization);

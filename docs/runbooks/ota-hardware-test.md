@@ -40,7 +40,7 @@ P10, P11, P12 and P18 switch the server mode in terminal 1: Ctrl-C, then start t
 
 ## Flashing vs. recovery
 
-- `just ota-flash <version>` is for the baseline only (P1): it writes the two-slot `partitions.ota.csv` (2 × 1.875 MiB), sets 4 MB flash and erases only `otadata`, so the next boot starts from `ota_0`.
+- `just ota-flash <version>` is for the baseline only (P1): it writes the two-slot `partitions.ota.csv` (2 × 1.9375 MiB), sets 4 MB flash and erases only `otadata`, so the next boot starts from `ota_0`.
 - NVS survives a reflash (attempt records, an undelivered report, the refused version), so a reflash does not clear `attempt_unresolved` or `report_pending`, and a reflash after an update switched the boot slot reads as a rollback on the next boot (limitation documented in `crates/juggler/src/ota/reconcile.rs`).
 - Interrupted-update and recovery scenarios use RST or a power cycle, never a reflash, so the boot evidence stays intact.
 
@@ -54,7 +54,7 @@ Serial lines, once per boot, in this order:
 - `[ota] health policy finished: <verdict>`: `NothingToVerify` when the running slot was not pending, `Applied` when it has just been validated.
 - Every 30 s: `OTA: admission open <bool>, stack marks …, dropped rejections <n>`.
 
-The ESP-IDF bootloader prints the partition it loaded: offset `0x20000` is `ota_0`, `0x200000` is `ota_1`.
+The ESP-IDF bootloader prints the partition it loaded: offset `0x20000` is `ota_0`, `0x210000` is `ota_1`.
 
 | Status                                                                           | Published by                    |
 |:---------------------------------------------------------------------------------|:--------------------------------|
@@ -427,7 +427,7 @@ Per scenario: the library commit (`git rev-parse --short HEAD`), the consumer co
 | `just ota-serve` exits with "Address already in use"                     | Another server holds the port                                                            | Pick a free `OTA_PORT` in `.env`, rebuild the images, restart the server                                       |
 | An update runs again after every reconnect                               | The command was published retained                                                       | Clear it with `mosquitto_pub -r -n -t "$OTA_TOPIC_PREFIX/command"`; never publish with `-r`                    |
 | Every update answers `up_to_date` or `downgrade`                         | The image was built without `FIRMWARE_VERSION`, or the campaign reuses old versions      | Build with `just ota-image <version>`; increase the major version for a new campaign on the same board         |
-| `just ota-image` fails with "larger than the … OTA slot"                 | The image exceeds 1.875 MiB                                                              | Reduce the image or change `partitions.ota.csv`                                                                |
+| `just ota-image` fails with "larger than the … OTA slot"                 | The image exceeds 1.9375 MiB                                                             | Reduce the image or change `partitions.ota.csv`                                                                |
 | An unhealthy image is never rolled back                                  | It was flashed instead of pushed, so it was never pending verification                   | Push it with `just ota-push <version>`                                                                          |
 | Every later image is unhealthy or rolls back early                       | `OTA_DEMO_UNHEALTHY` or `OTA_FAILURE_DEADLINE_SECS` is still exported in the environment | Unset both and rebuild                                                                                         |
 | Startup error naming `OTA_DEMO_UNHEALTHY` or `OTA_FAILURE_DEADLINE_SECS` | Value other than `1`, or a deadline not above the 30 s dwell                             | Fix the value and rebuild                                                                                      |

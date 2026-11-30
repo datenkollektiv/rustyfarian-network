@@ -15,7 +15,7 @@ use core::fmt;
 
 use embassy_net::tcp::TcpSocket;
 use embassy_net::{IpEndpoint, Stack};
-use embassy_time::with_timeout;
+use embassy_time::{with_timeout, Instant};
 use embedded_io_async::ErrorKind;
 use juggler::ota::ddi::{tls_clock_gate, ServerName, TlsFailure, TrustAnchor, VerifyResult};
 use mbedtls_rs::{Session, SessionError};
@@ -194,13 +194,15 @@ impl DdiConnection for TlsConnection<'_, '_> {
             .await
             .map_err(TlsConnectError::Tcp)?;
         self.pass_clock_gate()?;
+        let handshake_started = Instant::now();
         match self.session.connect().await {
             Ok(()) => {
                 self.ready = true;
                 log::info!(
-                    "[ota] DDI TLS: handshake with {} done ({:?})",
+                    "[ota] DDI TLS: handshake with {} done ({:?}) in {} ms",
                     self.host,
-                    self.session.tls_version()
+                    self.session.tls_version(),
+                    handshake_started.elapsed().as_millis()
                 );
                 Ok(())
             }

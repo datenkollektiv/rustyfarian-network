@@ -3,7 +3,8 @@ set -euo pipefail
 # ddi-bundle.sh — build a DDI example with FIRMWARE_VERSION compiled in and write the fleet's release bundle
 # Usage: scripts/ddi-bundle.sh <example> <version> [hal_dir [idf_dir]]
 #   example: idf_{c3|c6|esp32|esp32s3}_{feature}, e.g. idf_c3_ddi, or hal_{c3|c6|esp32s3}_{feature}, e.g. hal_c3_ddi
-#            (the bare-metal DDI examples exist for the C3 and the C6, and the TLS acceptance image also for the S3)
+#            (the bare-metal plain-HTTP DDI examples exist for the C3 and the C6; the HTTPS release images
+#            *_ddi_tls and the TLS acceptance images also for the S3)
 #   version: MAJOR.MINOR.PATCH, decimal, no leading zeros, each component at most 65535
 #
 # Writes the bundle to tmp/ddi-bundle/ under the workspace root. The directory is git-ignored, and the
@@ -20,6 +21,7 @@ set -euo pipefail
 # bundle name carries the controller id and the bundle may only be assigned to that one target.
 # The example must require the `ota-ddi` feature, and DDI_CONTROLLER_ID and DDI_TOKEN must be set (from .env),
 # so a bundle never holds an image without a DDI client or one that refuses to start.
+# A *_ddi_tls or *_tls_acceptance image also needs an https:// DDI_BASE_URL and DDI_CA_CERT, for the same reason.
 
 usage() {
     printf 'Usage: %s <example> <version> [hal_dir [idf_dir]]\n  example: idf_{c3|c6|esp32|esp32s3}_{feature}, e.g. idf_c3_ddi, or hal_{c3|c6|esp32s3}_{feature}, e.g. hal_c3_ddi\n  version: MAJOR.MINOR.PATCH, no leading zeros, each component at most 65535, e.g. 1.0.0\n' "$0" >&2
@@ -124,6 +126,62 @@ fi
 
 # A TLS acceptance image reads its settings before it can skip the checks on the boot into the downloaded image,
 # so a bundle without them refuses to start there and is rolled back (examples/common/tls_acceptance.rs, from_build)
+# A release image (*_ddi_tls) or its measurement twin (*_ddi_tls_measure) refuses to start with an http:// base URL or without a trust anchor,
+# so a bundle without both would refuse to start and be rolled back (examples/common/ddi_app.rs, Nudge::Tls)
+if [[ "$example" == *_ddi_tls || "$example" == *_ddi_tls_measure ]]; then
+    if [[ "${DDI_BASE_URL:-}" != https://* ]] || [ -z "${DDI_CA_CERT:-}" ]; then
+        printf 'Error: a *_ddi_tls bundle needs an https:// DDI_BASE_URL and DDI_CA_CERT.\n' >&2
+        exit 1
+    fi
+    # The firmware's rule (ddi_app.rs, Nudge::port, then juggler::mqtt::validate_broker_port): unset or empty means 8883,
+    # anything else must be a port from 1 to 65535; the message names the variable, never another setting
+    mqtts_port="${MQTTS_PORT:-}"
+    if [ -n "$mqtts_port" ] && { [[ ! "$mqtts_port" =~ ^[0-9]{1,5}$ ]] || (( 10#$mqtts_port < 1 || 10#$mqtts_port > 65535 )); }; then
+        printf 'Error: MQTTS_PORT "%s" must be a port from 1 to 65535 (or unset for 8883); the image refuses to start with it.\n' "$mqtts_port" >&2
+        exit 1
+    fi
+fi
+
+# The esp-hal release images parse NTP_SERVER before the boot is recorded and refuse to start on an invalid value.
+# The rules of juggler::sntp::NtpServer::parse (its host tests pin them; keep both in step): unset or empty means
+# pool.ntp.org; otherwise host or host:port, no IPv6 ([ or a second :), a port from 1 to 65535, a host that is a
+# whole dotted quad when it holds only digits and dots, else a DNS name of at most 253 bytes whose labels are
+# 1 to 63 letters, digits or hyphens and neither start nor end with a hyphen (so a trailing dot is refused).
+ntp_server_valid() {
+    local spec="$1" host port label octet
+    [[ "$spec" == \[* ]] && return 1
+    [[ "$spec" == *:*:* ]] && return 1
+    if [[ "$spec" == *:* ]]; then
+        host="${spec%%:*}"
+        port="${spec#*:}"
+        [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 1
+        (( 10#$port >= 1 && 10#$port <= 65535 )) || return 1
+    else
+        host="$spec"
+    fi
+    [ -n "$host" ] || return 1
+    if [[ "$host" =~ ^[0-9.]+$ ]]; then
+        [[ "$host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+        local IFS=.
+        for octet in $host; do
+            [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] || return 1
+            (( 10#$octet <= 255 )) || return 1
+        done
+        return 0
+    fi
+    [ "${#host}" -le 253 ] || return 1
+    [[ "$host" == *. || "$host" == .* || "$host" == *..* ]] && return 1
+    local IFS=.
+    for label in $host; do
+        [[ "$label" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || return 1
+    done
+    return 0
+}
+if [[ "$example" == hal_*_ddi_tls || "$example" == hal_*_ddi_tls_measure ]] && [ -n "${NTP_SERVER:-}" ] && ! ntp_server_valid "$NTP_SERVER"; then
+    printf 'Error: NTP_SERVER "%s" is not host or host:port (an IPv4 address or a DNS name, no IPv6, port 1 to 65535); the image refuses to start with it.\n' "$NTP_SERVER" >&2
+    exit 1
+fi
+
 if [[ "$example" == *_tls_acceptance ]]; then
     clock="${DDI_WALL_CLOCK_SECS:-}"
     wall_clock_floor=1704067200
