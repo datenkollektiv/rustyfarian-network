@@ -109,6 +109,17 @@ case "$prefix" in
                 printf 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="%s"\n' "$workspace_root/partitions.ota.csv" > "$ota_partitions_overlay"
                 export ESP_IDF_SDKCONFIG_DEFAULTS="$workspace_root/sdkconfig.defaults;$ota_sdkconfig;$ota_partitions_overlay"
             fi
+        elif printf '%s' "$idf_features" | grep -q "mqtt-tls"; then
+            # An mqtt-tls example without OTA needs CONFIG_MBEDTLS_HAVE_TIME_DATE (off in ESP-IDF), which the OTA
+            # overlay carries for OTA examples. Both paths are absolute: embuild applies neither a relative base
+            # nor a relative overlay.
+            workspace_root="$(cd "$SCRIPT_DIR/.." && pwd)"
+            tls_sdkconfig="$workspace_root/sdkconfig.tls.defaults"
+            if [ ! -f "$tls_sdkconfig" ]; then
+                printf 'Error: %s not found; an mqtt-tls image needs it.\n' "$tls_sdkconfig" >&2
+                exit 1
+            fi
+            export ESP_IDF_SDKCONFIG_DEFAULTS="$workspace_root/sdkconfig.defaults;$tls_sdkconfig"
         fi
 
         # Detect chip and set MCU / Cargo target

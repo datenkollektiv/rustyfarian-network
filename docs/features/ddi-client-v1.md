@@ -396,6 +396,8 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
   - 2026-11-30 (S3b): the esp-hal `with_trust_anchor` is implemented: `mqtt-tls = ["mqtt", "tls"]` opens `mqtts://` only, with one Mbed TLS session per connection, and the stub is gone.
     Not run on hardware; no image sets `Nudge::Tls` yet (the release images follow in E3), so the first mqtts run needs an image that does, the broker's mqtts listener (L5), the router rule for TCP 8883 (G11) and a wall clock.
     The unsupported-combination and gap rows are under [esp-hal tier gaps](#esp-hal-tier-gaps-adr-022).
+  - 2026-11-30 (hardware acceptance on the remote bench): the dedicated images `{hal,idf}_{c3,c6,esp32s3}_mqtts_acceptance` and the bench checks `mqtts-acceptance` (lab broker TLS listener 8448, `valid-ip` leaf) and `mqtts-refusal` (8449, `wrong-ca` leaf) exist for C3, C6 and S3 on both tiers; not run yet.
+    The host preparation (lab CA, `LOCAL_MQTT_TLS=1 just mosquitto up`, build variables) and the `just pi-submit` commands are in the check headers under `bench/<board>/`.
 - [ ] Should the ESP-IDF transport report a failed TLS handshake apart from an unreachable server? `esp_http_client` returns `ESP_ERR_HTTP_CONNECT` for both.
 - [ ] Heap headroom with one HTTPS and one MQTTS session on C3 and C6 (hardware measurement); over plain HTTP the esp-hal C3 kept about 17 KB of its 72 KiB heap free during downloads.
   - 2026-11-28: still unmeasured; up to three TLS sessions (request, download, MQTT) would share the about 17 KB free of the 72 KiB heap in `hal_c3_ddi` that plain HTTP left, and whether they are serialised is decided with the measurement (slice S4).

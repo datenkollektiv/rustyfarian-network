@@ -417,3 +417,15 @@ required-features = ["wifi", "mqtt", "ota-ddi", "esp32c6", "rt", "embassy", "uns
 [[example]]
 name = "hal_esp32s3_tls_acceptance"
 required-features = ["wifi", "mqtt", "ota-ddi", "esp32s3", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_c3_mqtts_acceptance"
+required-features = ["wifi", "mqtt-tls", "esp32c3", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_c6_mqtts_acceptance"
+required-features = ["wifi", "mqtt-tls", "esp32c6", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_esp32s3_mqtts_acceptance"
+required-features = ["wifi", "mqtt-tls", "esp32s3", "rt", "embassy", "unstable"]

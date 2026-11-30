@@ -102,6 +102,17 @@ apply_ota_sdkconfig() {
     export ESP_IDF_SDKCONFIG_DEFAULTS="$root/sdkconfig.defaults;$ota_sdkconfig;$ota_partitions_overlay"
 }
 
+# apply_tls_sdkconfig <workspace_root>
+# Layers sdkconfig.tls.defaults on sdkconfig.defaults for an mqtt-tls example without OTA (the OTA overlay
+# carries the same option). Both paths are absolute, because embuild applies neither a relative base nor a
+# relative overlay. Returns 1 when the overlay file is missing.
+apply_tls_sdkconfig() {
+    local root="$1"
+    local tls_sdkconfig="$root/sdkconfig.tls.defaults"
+    [ -f "$tls_sdkconfig" ] || return 1
+    export ESP_IDF_SDKCONFIG_DEFAULTS="$root/sdkconfig.defaults;$tls_sdkconfig"
+}
+
 # get_example_features_from_toml <example_name> <crate_dir>
 # Prints the required-features of an example as a comma-separated list (e.g., "wifi,mqtt").
 # Exit: 1 if not found

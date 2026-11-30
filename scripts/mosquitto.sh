@@ -10,10 +10,25 @@ set -euo pipefail
 #   restart  Stop then start
 #
 # Environment:
-#   LOCAL_MQTT_PORT (default 1883) Broker port
+#   LOCAL_MQTT_PORT          (default 1883) Broker port
+#   LOCAL_MQTT_TLS           (default unset) 1 adds two anonymous mqtts:// listeners (TLS 1.2 minimum) for the
+#                            MQTT TLS acceptance run; the plain listener stays as it is
+#   LOCAL_MQTTS_PORT         (default 8448) TLS listener with the valid-ip leaf of the lab CA (accepted)
+#   LOCAL_MQTTS_REFUSAL_PORT (default 8449) TLS listener with the wrong-ca leaf (refused by the firmware)
+#   DDI_LAB_CA_DIR           (default tmp/ddi-lab-ca) the lab CA set written by `just ddi-lab-ca`
+# The TLS settings are read when the broker starts; `restart` applies a change.
 
 action="${1:-}"
 port="${LOCAL_MQTT_PORT:-1883}"
+tls="${LOCAL_MQTT_TLS:-}"
+tls_port="${LOCAL_MQTTS_PORT:-8448}"
+tls_refusal_port="${LOCAL_MQTTS_REFUSAL_PORT:-8449}"
+workspace_root="$(cd "$(dirname "$0")/.." && pwd)"
+ca_dir="${DDI_LAB_CA_DIR:-$workspace_root/tmp/ddi-lab-ca}"
+case "$ca_dir" in
+    /*) ;;
+    *) ca_dir="$PWD/$ca_dir" ;;
+esac
 config_dir="target/mosquitto"
 config_file="$config_dir/mosquitto.conf"
 log_file="$config_dir/mosquitto.log"
@@ -87,6 +102,17 @@ port_ready() {
     return 0
 }
 
+# Fail unless both lab CA leaves of the TLS listeners exist
+check_tls_leaves() {
+    local leaf
+    for leaf in valid-ip wrong-ca; do
+        if [ ! -f "$ca_dir/$leaf.pem" ] || [ ! -f "$ca_dir/$leaf.key" ]; then
+            echo "Error: LOCAL_MQTT_TLS=1 needs $ca_dir/$leaf.pem and $leaf.key; write the lab CA set with: just ddi-lab-ca <dns-name> <ipv4>" >&2
+            exit 1
+        fi
+    done
+}
+
 # Generate config file
 generate_config() {
     cat > "$config_file" << CONF
@@ -97,6 +123,27 @@ persistence false
 log_dest file $log_file
 log_timestamp_format %Y-%m-%d %H:%M:%S
 CONF
+    if [ "$tls" = "1" ]; then
+        cat >> "$config_file" << CONF
+
+# mqtts:// listeners of the MQTT TLS acceptance run (LOCAL_MQTT_TLS=1), anonymous like the plain one
+listener $tls_port 0.0.0.0
+certfile $ca_dir/valid-ip.pem
+keyfile $ca_dir/valid-ip.key
+tls_version tlsv1.2
+
+listener $tls_refusal_port 0.0.0.0
+certfile $ca_dir/wrong-ca.pem
+keyfile $ca_dir/wrong-ca.key
+tls_version tlsv1.2
+CONF
+    fi
+}
+
+# Print the TLS listeners of the running broker's config (a listener followed by a certfile)
+print_tls_listeners() {
+    [ -f "$config_file" ] || return 0
+    awk '/^listener /{p=$2} /^certfile /{n=split($2, a, "/"); print "[mosquitto] mqtts listening on 0.0.0.0:" p " (" a[n] ")"}' "$config_file"
 }
 
 # Start the broker
@@ -104,6 +151,10 @@ action_up() {
     if is_running; then
         pid=$(cat "$pid_file")
         echo "[mosquitto] already running (pid $pid, listening on 0.0.0.0:$port)"
+        print_tls_listeners
+        if [ "$tls" = "1" ] && ! grep -q '^certfile ' "$config_file" 2>/dev/null; then
+            echo "[mosquitto] Warning: running without TLS listeners; LOCAL_MQTT_TLS=1 takes effect on restart" >&2
+        fi
 
         # Detect and print LAN IP for convenience
         # shellcheck disable=SC1091
@@ -117,11 +168,18 @@ action_up() {
         return 0
     fi
 
-    # Check if port is already in use by another process
-    if port_ready "$port" 2>/dev/null; then
-        echo "Error: port $port is already in use by another process" >&2
-        exit 1
+    # Check if a port is already in use by another process
+    local p ports=("$port")
+    if [ "$tls" = "1" ]; then
+        check_tls_leaves
+        ports+=("$tls_port" "$tls_refusal_port")
     fi
+    for p in "${ports[@]}"; do
+        if port_ready "$p" 2>/dev/null; then
+            echo "Error: port $p is already in use by another process" >&2
+            exit 1
+        fi
+    done
 
     generate_config
 
@@ -151,11 +209,13 @@ action_up() {
                 source "$(dirname "$0")/lib.sh"
                 if lan_ip=$(detect_lan_ip 2>/dev/null); then
                     echo "[mosquitto] listening on 0.0.0.0:$port"
+                    print_tls_listeners
                     echo "[mosquitto] Use: MQTT_HOST=$lan_ip MQTT_PORT=$port"
                     return 0
                 fi
             fi
             echo "[mosquitto] listening on 0.0.0.0:$port"
+            print_tls_listeners
             return 0
         fi
         sleep 0.5
@@ -207,6 +267,7 @@ action_status() {
     if is_running; then
         pid=$(cat "$pid_file")
         echo "[mosquitto] running (pid $pid, listening on 0.0.0.0:$port)"
+        print_tls_listeners
 
         # Show last few log lines if available
         if [ -f "$log_file" ]; then

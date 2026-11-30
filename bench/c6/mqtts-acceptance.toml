@@ -1,0 +1,57 @@
+# MQTT TLS (mqtts://) hardware acceptance of both tiers on the C6-DevKitC-1 (ADR 028, D8): hal_c6_mqtts_acceptance, then idf_c6_mqtts_acceptance,
+# against the lab broker's valid-ip listener (examples/common/mqtts_acceptance.rs of each tier lists the checks; both log the same [accept] lines).
+# No host steps, so the remote bench can run it; the host side is prepared by hand before the submission:
+#   just ddi-lab-ca <dns-name> <this machine's IoT-facing IPv4>   (the valid-ip leaf carries that IPv4 as its SAN)
+#   LOCAL_MQTT_TLS=1 just mosquitto up   (restart a running plain broker: plain 1883, TLS 8448 valid-ip, TLS 8449 wrong-ca)
+#   export MQTT_HOST=<the same IPv4> MQTTS_PORT=8448 DDI_CA_CERT=tmp/ddi-lab-ca/ca.pem DDI_WALL_CLOCK_SECS=$(date +%s); unset MQTTS_ACCEPT_REFUSAL
+#   just pi-submit c6 hal_c6_mqtts_acceptance --check mqtts-acceptance --wait
+#   just pi-submit c6 idf_c6_mqtts_acceptance --check mqtts-acceptance --wait   (or just bench c6 mqtts-acceptance --port <port>)
+# The images never sync their clock: export DDI_WALL_CLOCK_SECS right before the submission, inside the leaf's validity.
+# The remote bench reaches this machine on TCP 8443-8449 only (router rule), hence the TLS ports; the refusal half is mqtts-refusal.
+# A plain mqtt:// session never logs the clock-gate WARN, so the third step also proves the image runs mqtts://.
+examples = ["hal_c6_mqtts_acceptance", "idf_c6_mqtts_acceptance"]
+
+[[step]]
+say = "The image starts in acceptance mode against an mqtts:// broker"
+arm = false       # printed during the reset, before the step
+expect = '\[app\] MQTT TLS acceptance \(acceptance\): .*broker=mqtts://\S+ client_id=(hal|idf)-mqtts-'
+reject = '\[app\] refusing to start|MQTT TLS acceptance \(refusal\)|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 60
+
+[[step]]
+say = "Check the signal of the joined AP (warns below -75 dBm)"
+# The association line names the AP on both tiers: `[wifi] link up #1 — bssid …, ch N, rssi -NN dBm`.
+# It passes unless that RSSI is below -75 dBm, a far mesh node.
+expect = 'link up #1(?! .*rssi -(7[6-9]|[89]\d) dBm)'
+reject = 'rssi -(7[6-9]|[89]\d) dBm'
+timeout = 150
+optional = true
+arm = false
+
+[[step]]
+say = "With the wall clock unset the session stays closed for 8 s, then the clock is set from DDI_WALL_CLOCK_SECS"
+arm = false
+expect = ['\[mqtt\] mqtts:// attempt skipped: the wall clock is not set', '\[accept\] clock-gate: PASS', '\[app\] wall clock set to \d+ \(DDI_WALL_CLOCK_SECS\)']
+reject = '\[accept\] .*: (FAIL|SKIP)|MQTT TLS acceptance: (FAIL|INCOMPLETE)|\[app\] refusing to start|mqtt://|tls write interrupted|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('   # ESP-ROM / rst: is a reboot
+timeout = 120     # Wi-Fi may take up to 60 s, then the 8 s gate
+
+[[step]]
+say = "The mqtts:// session connects within 30 s of the clock being set"
+arm = false
+expect = '\[accept\] mqtts-connect: PASS'
+reject = '\[accept\] .*: (FAIL|SKIP)|MQTT TLS acceptance: (FAIL|INCOMPLETE)|mqtt://|tls write interrupted|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|below the TLS reserve|TLS not started|MbedtlsError\(-32512|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('
+timeout = 60
+
+[[step]]
+say = "20 QoS 1 messages published back to back come back once, in order and intact, then one 256-byte message"
+arm = false
+expect = ['\[accept\] roundtrip-20: PASS', '\[accept\] large-payload: PASS']
+reject = '\[accept\] .*: (FAIL|SKIP)|MQTT TLS acceptance: (FAIL|INCOMPLETE)|mqtt://|tls write interrupted|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|below the TLS reserve|TLS not started|MbedtlsError\(-32512|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('
+timeout = 120
+
+[[step]]
+say = "The summary passes, the free heap is logged and the session is still up at the first idle line"
+arm = false
+expect = ['\[accept\] MQTT TLS acceptance: PASS', '\[app\] heap free \d+ B', '\[app\] idle: mqtt connected true']
+reject = '\[accept\] .*: (FAIL|SKIP)|MQTT TLS acceptance: (FAIL|INCOMPLETE)|mqtt://|tls write interrupted|mqtt connected false|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('
+timeout = 60      # the idle line follows the summary after 30 s

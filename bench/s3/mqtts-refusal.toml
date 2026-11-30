@@ -1,0 +1,42 @@
+# MQTT TLS (mqtts://) refusal of both tiers on the ESP32-S3 DevKit (ADR 028, D8): hal_esp32s3_mqtts_acceptance, then idf_esp32s3_mqtts_acceptance, built in refusal mode
+# against the lab broker's wrong-ca listener, whose leaf another CA issued (examples/common/mqtts_acceptance.rs of each tier lists the checks).
+# No host steps, so the remote bench can run it; the host side is prepared by hand before the submission:
+#   just ddi-lab-ca <dns-name> <this machine's IoT-facing IPv4>   (the valid-ip leaf carries that IPv4 as its SAN)
+#   LOCAL_MQTT_TLS=1 just mosquitto up   (restart a running plain broker: plain 1883, TLS 8448 valid-ip, TLS 8449 wrong-ca)
+#   export MQTT_HOST=<the same IPv4> MQTTS_PORT=8449 MQTTS_ACCEPT_REFUSAL=1 DDI_CA_CERT=tmp/ddi-lab-ca/ca.pem DDI_WALL_CLOCK_SECS=$(date +%s)
+#   just pi-submit s3 hal_esp32s3_mqtts_acceptance --check mqtts-refusal --wait
+#   just pi-submit s3 idf_esp32s3_mqtts_acceptance --check mqtts-refusal --wait   (or just bench s3 mqtts-refusal --port <port>)
+# The refusal build differs from the mqtts-acceptance one only by MQTTS_PORT and MQTTS_ACCEPT_REFUSAL, so unset MQTTS_ACCEPT_REFUSAL before the acceptance build.
+# The refused handshake is logged per tier: esp-hal `TLS handshake with … failed: …, verify result 0x00000008 (not_trusted)`, ESP-IDF esp-tls `mbedtls_ssl_handshake returned -0x2700` (`MBEDTLS_ERR_X509_CERT_VERIFY_FAILED`; esp-tls prints its `Failed to verify peer certificate!` line only for a peer certificate kept after a completed handshake, never on this one).
+examples = ["hal_esp32s3_mqtts_acceptance", "idf_esp32s3_mqtts_acceptance"]
+
+[[step]]
+say = "The image starts in refusal mode against the wrong-ca listener on 8449"
+arm = false       # printed during the reset, before the step
+expect = '\[app\] MQTT TLS acceptance \(refusal\): .*broker=mqtts://\S+:8449 client_id=(hal|idf)-mqtts-'
+reject = '\[app\] refusing to start|MQTT TLS acceptance \(acceptance\)|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 60
+
+[[step]]
+say = "Check the signal of the joined AP (warns below -75 dBm)"
+# The association line names the AP on both tiers: `[wifi] link up #1 — bssid …, ch N, rssi -NN dBm`.
+# It passes unless that RSSI is below -75 dBm, a far mesh node.
+expect = 'link up #1(?! .*rssi -(7[6-9]|[89]\d) dBm)'
+reject = 'rssi -(7[6-9]|[89]\d) dBm'
+timeout = 150
+optional = true
+arm = false
+
+[[step]]
+say = "With the clock set, the certificate from the other CA is refused and the session never connects in 30 s"
+arm = false
+expect = ['\[app\] wall clock set to \d+ \(DDI_WALL_CLOCK_SECS\)', 'verify result 0x[0-9a-f]+ \([a-z_+]*not_trusted|mbedtls_ssl_handshake returned -0x2700', '\[accept\] wrong-ca: PASS']
+reject = '\[accept\] .*: (FAIL|SKIP)|MQTT TLS acceptance: (FAIL|INCOMPLETE)|\[app\] refusing to start|mqtt://|TLS handshake with \S+ done|Certificate verified\.|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('   # ESP-ROM / rst: is a reboot
+timeout = 120     # Wi-Fi may take up to 60 s, then the 30 s window
+
+[[step]]
+say = "The summary passes, the free heap is logged and the session is still closed at the first idle line"
+arm = false
+expect = ['\[accept\] MQTT TLS acceptance: PASS', '\[app\] heap free \d+ B', '\[app\] idle: mqtt connected false']
+reject = '\[accept\] .*: (FAIL|SKIP)|MQTT TLS acceptance: (FAIL|INCOMPLETE)|TLS handshake with \S+ done|Certificate verified\.|mqtt connected true|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \('
+timeout = 60      # the idle line follows the summary after 30 s

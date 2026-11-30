@@ -230,6 +230,11 @@ clippy-ota-ddi-mqtt-idf:
     cargo clippy -p rustyfarian-esp-idf-network --features wifi,mqtt,ota-ddi-insecure-http --lib --tests --example idf_c3_ddi --example idf_c6_ddi --target-dir {{ idf_dir }} -- -D warnings
     cargo clippy -p rustyfarian-esp-idf-network --features wifi,mqtt-tls,ota-ddi-insecure-http --example idf_c3_ddi --example idf_c6_ddi --example idf_c3_ddi_tls --example idf_c6_ddi_tls --target-dir {{ idf_dir }} -- -D warnings
 
+# lint the esp-idf mqtts:// acceptance images (idf_c3_mqtts_acceptance, idf_c6_mqtts_acceptance, idf_esp32s3_mqtts_acceptance) with wifi and mqtt-tls alone (it cannot run on the host)
+[group('build')]
+clippy-mqtts-acceptance-idf:
+    cargo clippy -p rustyfarian-esp-idf-network --features wifi,mqtt-tls --example idf_c3_mqtts_acceptance --example idf_c6_mqtts_acceptance --example idf_esp32s3_mqtts_acceptance --target-dir {{ idf_dir }} -- -D warnings
+
 # check the esp-idf provisioning domain of the consolidated ESP-IDF network crate
 [group('build')]
 check-provisioning:
@@ -377,7 +382,7 @@ check-mqtt-hal-embassy:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt,esp32c6,unstable,rt,embassy --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
 
-# check the esp-hal mqtts:// build (mqtt-tls) on ESP32-C3 (no atomic read-modify-write), ESP32-C6 and ESP32-S3 (Xtensa); it builds Mbed TLS, so the recipe exports CLANG_PATH
+# check the esp-hal mqtts:// build (mqtt-tls) and the hal_*_mqtts_acceptance images on ESP32-C3 (no atomic read-modify-write), ESP32-C6 and ESP32-S3 (Xtensa); it builds Mbed TLS, so the recipe exports CLANG_PATH
 [group('build')]
 check-mqtt-tls-hal:
     #!/usr/bin/env bash
@@ -387,8 +392,11 @@ check-mqtt-tls-hal:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt-tls,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt-tls,esp32c6,unstable,rt,embassy --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features mqtt-tls,esp32s3,unstable,rt,embassy --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c3,unstable,rt,embassy --example hal_c3_mqtts_acceptance --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c6,unstable,rt,embassy --example hal_c6_mqtts_acceptance --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32s3,unstable,rt,embassy --example hal_esp32s3_mqtts_acceptance --target-dir {{ hal_dir }}
 
-# lint the esp-hal mqtts:// build (mqtt-tls) on ESP32-C3, ESP32-C6 and ESP32-S3, plus mqtt-tls next to ota-ddi on ESP32-C3 and the DDI examples built with mqtt-tls (hal_c3_ddi, hal_c6_ddi, hal_esp32s3_tls_acceptance); exports CLANG_PATH for Mbed TLS
+# lint the esp-hal mqtts:// build (mqtt-tls) on ESP32-C3, ESP32-C6 and ESP32-S3, plus mqtt-tls next to ota-ddi on ESP32-C3 and the DDI examples built with mqtt-tls (hal_c3_ddi, hal_c6_ddi, hal_esp32s3_tls_acceptance) and the hal_*_mqtts_acceptance images; exports CLANG_PATH for Mbed TLS
 [group('build')]
 clippy-mqtt-tls-hal:
     #!/usr/bin/env bash
@@ -402,6 +410,9 @@ clippy-mqtt-tls-hal:
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,mqtt-tls,ota-ddi-insecure-http,esp32c3,unstable,rt,embassy --example hal_c3_ddi -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,mqtt-tls,ota-ddi-insecure-http,esp32c6,unstable,rt,embassy --example hal_c6_ddi -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt,mqtt-tls,ota-ddi,esp32s3,unstable,rt,embassy --example hal_esp32s3_tls_acceptance -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c3,unstable,rt,embassy --example hal_c3_mqtts_acceptance -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32c6,unstable,rt,embassy --example hal_c6_mqtts_acceptance -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,mqtt-tls,esp32s3,unstable,rt,embassy --example hal_esp32s3_mqtts_acceptance -- -D warnings
 
 # guard: a plain mqtt build on ESP32-C3 must not pull mbedtls-rs (plain mqtt:// needs no esp-clang)
 [group('build')]
@@ -919,6 +930,8 @@ ddi-lab-tls-check:
     scripts/ddi-lab-tls-check.sh
 
 # Port: LOCAL_MQTT_PORT (default 1883); `up` prints the MQTT_HOST and MQTT_PORT to use.
+# LOCAL_MQTT_TLS=1 adds the mqtts:// listeners of the MQTT TLS acceptance run on LOCAL_MQTTS_PORT (default 8448,
+# valid-ip leaf) and LOCAL_MQTTS_REFUSAL_PORT (default 8449, wrong-ca leaf) from DDI_LAB_CA_DIR (`just ddi-lab-ca`).
 [doc('manage a local test MQTT broker: just mosquitto up | down | status | restart')]
 [group('ota')]
 mosquitto action:
@@ -943,7 +956,7 @@ verify: fmt-check clippy-pure clippy-ota-pure check-no-credential-logging check-
 
 # ESP-IDF device checks and lints on the workspace default RISC-V target (needs the ESP toolchain)
 [group('ci')]
-verify-idf: check check-ota-pure clippy check-idf clippy-provisioning-tests clippy-provisioning-mqtt-tests clippy-ota-ddi-idf clippy-ota-ddi-mqtt-idf clippy-espnow
+verify-idf: check check-ota-pure clippy check-idf clippy-provisioning-tests clippy-provisioning-mqtt-tests clippy-ota-ddi-idf clippy-ota-ddi-mqtt-idf clippy-mqtts-acceptance-idf clippy-espnow
 
 # bare-metal esp-hal device checks (needs the ESP toolchain for -Zbuild-std)
 [group('ci')]
