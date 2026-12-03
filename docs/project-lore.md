@@ -304,7 +304,7 @@ After foreign or older records the boot logs `[ota] records: a damaged record ma
 A foreign-data sector there (for example an ESP-IDF NVS page) raises the finding; the next commit erases that one sector and moves the log into it, so the next boot checks the following sector, and each further foreign sector raises it again, one 1005 per boot, even though every boot acknowledged it.
 With 6 `nvs` sectors that is up to 5 boots: on 2026-12-01 the C6 needed five 1005 boots after an ESP-IDF job, the S3 one, and the C3 none (where the ESP-IDF pages land decides).
 A host reproduction (esp-hal log in sector 0, foreign data in sectors 1 to 5) reported the loss on 5 consecutive boots.
-Fix: none on the client yet; a candidate is erasing every orphan sector when the finding is acknowledged.
+Fix: none on the client yet (bug 024); a candidate is erasing every orphan sector when the finding is acknowledged.
 Workaround on the bench: wait until `just ddi-action` shows `code=1005`, then reset the target and rerun, and repeat that until a boot logs no `a damaged record may have been newer` line.
 
 **macOS ignores `SO_RCVBUF` for the TCP window it advertises, so a host relay cannot shrink a device's send window there.**

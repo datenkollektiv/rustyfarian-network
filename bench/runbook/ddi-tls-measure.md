@@ -58,7 +58,7 @@ Both carry the controller id, the token, `DDI_BASE_URL`, `DDI_CA_CERT`, `MQTT_HO
 
 The esp-hal measurement images read the same `nvs` as the release images, so the rule of [NVS survives a remote job](ddi-tls.md#nvs-survives-a-remote-job) applies here unchanged.
 After an ESP-IDF job, wait until `just ddi-action` shows `code=1005 detail=records_unreadable` before the esp-hal half of a board block, and rerun that block's lines for the example.
-Each such boot clears at most one foreign `nvs` sector, so the 1005 can come back on the next boot: on 2026-12-01 the C6 needed five 1005 boots and the S3 one, so repeat the delivery wait and the rerun until a boot logs no `a damaged record may have been newer` line.
+Each such boot clears at most one foreign `nvs` sector, so the 1005 can come back on the next boot: on 2026-12-01 the C6 needed five 1005 boots and the S3 one, so repeat the delivery wait and the rerun until a boot logs no `a damaged record may have been newer` line (bug 024, `docs/bugs/024-flash-kv-loss-finding-per-foreign-sector-2026-12-03.md`).
 
 ## Common setup
 

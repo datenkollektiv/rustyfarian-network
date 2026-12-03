@@ -22,7 +22,7 @@ The SNTP helper passed the bench on C3, C6 and S3 (images `hal_c3_sntp`, `hal_c6
 2026-12-01 (E3): the release images `hal_c3_ddi_tls`, `hal_c6_ddi_tls` and `hal_esp32s3_ddi_tls` are built (ad2674d) and passed `ddi-tls-hal` 6/6 on C3, C6 and S3, which meets the condition the status line of 2026-11-29 set; the ADR is accepted.
 2026-12-01 (E3): the SNTP review changes of 2026-11-30, including the kiss-of-death address drop of ad2674d (E3b), ran on hardware in those runs, and the bench pass cited at 2e0569a was a pre-commit revision now in 1a73e93.
 2026-12-02: the esp-hal SNTP helper refuses a re-sync that steps the clock back by more than `juggler::sntp::MAX_NTP_STEP_BACK` (5 s) once an answer has set the clock in this boot, using the pure rule `juggler::sntp::check_ntp_step`; a refusal is `SntpError::SteppedBack` and counts as a failed attempt, forward steps are always taken, and the rule stays in the helper so trusted sources (RTC, GNSS, the TLS acceptance probe) may still set any time through `tls::set_wall_clock`.
-  The first answer of a boot is still checked only against the fixed `WALL_CLOCK_FLOOR_SECS` (2024-01-01) and the 2036 ceiling, so an on-path attacker at that moment still chooses the time; closing that needs an authenticated time source (NTS, Roughtime) or a trusted lower bound kept across reboots.
+  The first answer of a boot is still checked only against the fixed `WALL_CLOCK_FLOOR_SECS` (2024-01-01) and the 2036 ceiling, so an on-path attacker at that moment still chooses the time; closing that needs an authenticated time source (NTS, Roughtime) or a trusted lower bound kept across reboots (bug 026); the ESP-IDF tier has no step-back rule yet (bug 025).
 
 ## Context
 

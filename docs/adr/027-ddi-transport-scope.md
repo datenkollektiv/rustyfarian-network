@@ -167,7 +167,7 @@ The ADR 011 reasons for keeping the MQTT wire's HTTP internal and plain still ho
   S4 still measures the minimum and the handshake peak.
 - The token copies made inside esp-idf-svc are freed but not zeroed.
 - The clock floor is the fixed 2024-01-01 constant (`WALL_CLOCK_FLOOR_SECS`), not the build date, and SNTP is unauthenticated.
-  Since 2026-12-02 the esp-hal SNTP helper refuses a re-sync that steps the clock back more than 5 s, but the first answer of a boot is unauthenticated, and the ESP-IDF tier's re-syncs are not bounded.
+  Since 2026-12-02 the esp-hal SNTP helper refuses a re-sync that steps the clock back more than 5 s, but the first answer of a boot is unauthenticated (bug 026), and the ESP-IDF tier's re-syncs are not bounded (bug 025).
 
 ### Neutral
 
