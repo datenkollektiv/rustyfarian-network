@@ -12,7 +12,7 @@
 //!
 //! SNTP is unauthenticated: an attacker on the path can answer any time, and the TLS certificate check reads the clock this helper sets.
 //! Once an answer set the clock, a later answer may pull it back by at most `juggler::sntp::MAX_NTP_STEP_BACK` (`juggler::sntp::check_ntp_step`), so the hourly re-sync cannot be used to make an expired certificate valid again; a forward step is always taken.
-//! The first answer of a boot is only held to the floor and the ceiling, so an attacker on the path at that moment still chooses the time from 2024-01-01 on; closing that needs an authenticated time source (NTS, Roughtime) or a trusted lower bound kept across reboots, which this helper does not have.
+//! The first answer of a boot is only held to the floor and the ceiling, so an attacker on the path at that moment still chooses the time from 2024-01-01 on; closing that needs an authenticated time source (NTS, Roughtime) or a trusted lower bound kept across reboots, which this helper does not have (bug 026).
 //! A clock pushed too far forward by that first answer stays ahead until the next boot, which refuses TLS connects (a denial of service, not a weaker certificate check).
 //!
 //! # Environment variable (set at compile time)

@@ -206,7 +206,7 @@ let (mqtt, runner) = MqttBuilder::new(MqttConfig::new("broker.example.com", 8883
 Every TLS connect waits until the wall clock is set, and an unset clock delays the connect instead of skipping the certificate date check.
 Set the clock with `rustyfarian_esp_hal_network::tls::set_wall_clock(unix_secs)`, which is also reachable as `ota::ddi::set_wall_clock`; the library never queries NTP itself.
 The SNTP example helper (`examples/common/sntp.rs`) shows one way to set it from an NTP server.
-SNTP is unauthenticated, so the helper refuses a re-sync that moves the clock back by more than 5 s once an answer has set it in this boot, but the first answer of a boot is trusted above the 2024-01-01 floor, so an app with a trusted time source should prefer it.
+SNTP is unauthenticated, so the helper refuses a re-sync that moves the clock back by more than 5 s once an answer has set it in this boot, but the first answer of a boot is trusted above the 2024-01-01 floor (bug 026 in `docs/bugs/`), so an app with a trusted time source should prefer it.
 
 Before each `mqtts://` attempt the client checks that 36 KiB of heap is free (`DEFAULT_MQTT_TLS_HEAP_RESERVE`), and `MqttConfig::with_tls_heap_reserve` changes that threshold; the check reserves nothing.
 An `mqtts://` session and a DDI `https://` session can run at once, and the firmware sizes its heap for both, since the library does not size it.
