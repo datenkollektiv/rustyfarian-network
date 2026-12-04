@@ -2,7 +2,7 @@
 
 Regular maintenance workbook for `rustyfarian-network`.
 Covers: build verification, security scanning, dependency updates, CI/CD health,
-and cross-repo (`rustyfarian-ws2812`) coordination.
+and the family wave (`rustyfarian-ci/conventions/waves/`, declared in the root `Cargo.toml`).
 
 ## Build & Test
 
@@ -12,8 +12,9 @@ and cross-repo (`rustyfarian-ws2812`) coordination.
 just fmt && just verify
 ```
 
-`just verify` runs `just fmt-check`, `just deny`, `just check` (all ESP-IDF RISC-V
-targets), and `just clippy`. It does **not** cover Xtensa IDF or bare-metal targets.
+`just verify` is the host-only gate (format check, host lints, host tests).
+`just ci` adds `just deny`, `just verify-idf` (ESP-IDF RISC-V target) and `just verify-hal`;
+`just clippy-hal` lints the bare-metal targets. None of them covers Xtensa IDF builds.
 
 For hardware examples, also run:
 
@@ -82,32 +83,20 @@ cargo outdated --depth 1
 
 (Install with `cargo install cargo-outdated` if needed.)
 
-### Exact-pinned crates (quarterly only)
+### Wave crates (never bumped on their own)
 
-These crates are pinned with `=x.y.z` and must be upgraded as a coordinated wave.
-Do **not** bump them individually — they share a compatibility graph.
-
-| Group                   | Crates                                                                                                  |
-|:------------------------|:--------------------------------------------------------------------------------------------------------|
-| esp-hal April 2026 wave | `esp-hal`, `esp-radio`, `esp-rtos`, `esp-alloc`, `esp-bootloader-esp-idf`, `esp-storage`, `esp-println` |
-| Embassy wave            | `embassy-executor`, `embassy-net`, `embassy-time`, `embassy-sync`                                       |
-| Backtrace               | `esp-backtrace`                                                                                         |
-
-See `docs/features/archive/esp-hal-stack-upgrade-april-2026-v1.md` for wave upgrade
-history and compatibility notes.
-
-### Cross-repo: `rustyfarian-ws2812` (monthly check)
-
-Check whether a new release is available on crates.io each cycle:
+The wave file (`rustyfarian-ci/conventions/waves/<name>.toml`) owns the versions of the
+esp-hal stack, embassy, the `esp-idf-*` crates, `embuild`, `embedded-hal`, `rgb`, the
+family crates (`pennant`, the ws2812 tier crates) and the rustyfarian-bench pin.
+Move them only by moving the declared wave, in one change, per `conventions/wave.md`.
 
 ```bash
-cargo search pennant
-cargo search rustyfarian-esp-hal-ws2812
-cargo search rustyfarian-esp-idf-ws2812
+RUSTYFARIAN_CI=../rustyfarian-ci just wave
 ```
 
-Current: `pennant 0.9.0`, `rustyfarian-esp-idf-ws2812 0.9.0`, `rustyfarian-esp-hal-ws2812 0.9.0` (all from crates.io, coordinated 2026-11-07).
-A ws2812 minor or major bump belongs to the quarterly wave cycle.
+Current: wave `2026-12` (esp-hal `=1.2.3`, esp-idf-svc `0.54`, esp-idf-hal `0.48`,
+embuild `0.33.7`, pennant and ws2812 `0.10`, bench `v0.9.0`).
+`minimq` and `mbedtls-rs` are exact pins outside the wave (see the comments in `Cargo.toml`).
 
 ### Security scanning
 
@@ -161,7 +150,7 @@ Watch for `rust/hard-coded-cryptographic-value` CodeQL alerts in test code — u
 - [ ] `just test` — all pass
 - [ ] Check patch-level updates for non-pinned crates (`cargo outdated --depth 1`)
 - [ ] Apply safe patch bumps; re-run `just verify` + `just test`
-- [ ] Check `pennant` / `rustyfarian-esp-*-ws2812` for new crates.io releases
+- [ ] `just wave` — clean against the declared wave
 - [ ] Verify all five CI workflows are green on `main`
 - [ ] Check RUSTSEC-2023-0089 exception — is an upgrade path now available?
 - [ ] `cargo audit` yanked-crate warnings — resolvable in range via `just update`?
@@ -170,12 +159,11 @@ Watch for `rust/hard-coded-cryptographic-value` CodeQL alerts in test code — u
 
 - [ ] Everything in the monthly checklist
 - [ ] Evaluate minor version bumps for all non-pinned crates
-- [ ] Evaluate esp-hal / embassy wave upgrade (check `esp-hal` release notes for new wave)
+- [ ] Is a newer wave open in rustyfarian-ci? Move to it in one change (`conventions/wave.md`)
 - [ ] Before planning a bare-metal wave: confirm `esp-radio` has a **stable** (non-prerelease)
       release whose `esp-hal` requirement matches the target `esp-hal` minor —
       `curl -s https://index.crates.io/es/p-/esp-radio` lists every version with its deps.
       Without it the wave cannot resolve (2026-09-25: `esp-hal 1.2` needs `esp-radio 1.0.0-beta.x`)
-- [ ] Evaluate `ws2812` minor/major bump alongside esp-hal wave
 - [ ] Review `deny.toml` advisory exceptions — resolve any that now have a fix
 - [ ] Review `esp-idf-svc` + `esp-idf-hal` minor bumps (can be breaking)
 - [ ] Review `lorawan-device` minor for `heapless` 0.8.x adoption (unblocks RUSTSEC-2023-0089)
