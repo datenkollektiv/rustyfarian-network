@@ -69,19 +69,19 @@ This repo differs from the siblings in three ways that change the wording, not t
    `ScanGate` has no `Ignored` variant either: a stale epoch answers `Cancelled::Stale` and changes nothing, admission answers `GateRefusal`, and a stale `release` does nothing.
    Dated 2026-11-11: `ConnectWorkMachine` answers input after its terminal action, and a second `Start`, with an explicit `WorkAction::Ignored` that leaves its state unchanged; the IDF runner logs an error and drops the work, and the hal `serve` returns.
 6. Every rung-3 flow has a defined lifecycle, and its tier loop bounds every wait.
-   A loop-driven finite flow reaches a terminal action, such as `DownloadMachine` `Done` or `ScanMachine` `Done`; its loop treats a no-op after that action as an error exit.
-   `ScanGate` is finite per scan: its exclusion ends on `finish`, `cancel` or `release`.
-   `PortalMachine` is request-driven, so each request is one `poll` and there is no loop bound.
-   Its terminal states (`Committed`, `FactoryResetPending`) answer later input with `Refused`, which both tiers map to HTTP 409, and a bad nonce answers `Forbidden`.
-   A persistent service never terminates, such as `LinkMachine` (Wi-Fi), `SessionMachine` (MQTT) or `TxCore` (ESP-NOW worker), but every iteration between waits is bounded by a tick, a timeout or a budget, such as the 500 ms `NETWORK_POLL_MS` and `POLL_TICK` ticks or the Wi-Fi back-off deadline.
-   Tier loops differ on `Ignored`: the IDF MQTT runner counts it and logs at 16 in a row, the esp-hal runner restarts; see [ladder-closure-v1](../features/archive/ladder-closure-v1.md).
-   Five waits are exceptions: a frame already on the air is waited out with no bound (ADR 020, on both ESP-NOW tiers), the IDF Wi-Fi and ESP-NOW workers block on their event source while idle, which relies on the driver event contract, the esp-hal `run_sender` blocks on its wake signal with no deadline while the queue is empty, and the IDF MQTT runner's connect step waits on esp-mqtt's `api_lock` and on the user's `on_connect` with no bound (dated 2026-11-11 below).
-   Dated 2026-11-05: on esp-hal, `shutdown` wakes `run_sender`, which returns after the frame on the air has finished, so it is the one esp-hal persistent service with a defined exit; the esp-hal MQTT runner and `WifiLink::run` never return.
-   Dated 2026-11-11: `ConnectWorkMachine` is finite per connect, and it reaches a terminal action, `Report` (`WorkDone` or `WorkFailed`) or `Abandon`, within its plan length plus two actions; the IDF tier drops a work that answers `Ignored` and logs an error, and the hal `serve` returns.
-   The IDF connect step is the fifth exception: a step waits on esp-mqtt's `api_lock` for at most `MQTT_NETWORK_TIMEOUT_MS` on a dead link, and on the user's `on_connect` with no bound, since ADR 017 asks for a short callback and the tier warns past 1 s.
-   On ESP-IDF the MQTT runner closes the session and returns when its last handle drops or its inputs close, `EspNowWorker::stop` joins the `espnow-tx` thread (also on drop), and `LinkSupervisor` joins its worker on drop.
-   A second `run_sender` parks forever by design, after it logs an error.
-   The exceptions and the open gaps are listed in [ladder-closure-v1](../features/archive/ladder-closure-v1.md#remaining-gaps-and-deferrals).
+   - A loop-driven finite flow reaches a terminal action, such as `DownloadMachine` `Done` or `ScanMachine` `Done`; its loop treats a no-op after that action as an error exit.
+   - `ScanGate` is finite per scan: its exclusion ends on `finish`, `cancel` or `release`.
+   - `PortalMachine` is request-driven, so each request is one `poll` and there is no loop bound.
+   - Its terminal states (`Committed`, `FactoryResetPending`) answer later input with `Refused`, which both tiers map to HTTP 409, and a bad nonce answers `Forbidden`.
+   - A persistent service never terminates, such as `LinkMachine` (Wi-Fi), `SessionMachine` (MQTT) or `TxCore` (ESP-NOW worker), but every iteration between waits is bounded by a tick, a timeout or a budget, such as the 500 ms `NETWORK_POLL_MS` and `POLL_TICK` ticks or the Wi-Fi back-off deadline.
+   - Tier loops differ on `Ignored`: the IDF MQTT runner counts it and logs at 16 in a row, the esp-hal runner restarts; see [ladder-closure-v1](../features/archive/ladder-closure-v1.md).
+   - Five waits are exceptions: a frame already on the air is waited out with no bound (ADR 020, on both ESP-NOW tiers), the IDF Wi-Fi and ESP-NOW workers block on their event source while idle, which relies on the driver event contract, the esp-hal `run_sender` blocks on its wake signal with no deadline while the queue is empty, and the IDF MQTT runner's connect step waits on esp-mqtt's `api_lock` and on the user's `on_connect` with no bound (dated 2026-11-11 below).
+   - Dated 2026-11-05: on esp-hal, `shutdown` wakes `run_sender`, which returns after the frame on the air has finished, so it is the one esp-hal persistent service with a defined exit; the esp-hal MQTT runner and `WifiLink::run` never return.
+   - Dated 2026-11-11: `ConnectWorkMachine` is finite per connect, and it reaches a terminal action, `Report` (`WorkDone` or `WorkFailed`) or `Abandon`, within its plan length plus two actions; the IDF tier drops a work that answers `Ignored` and logs an error, and the hal `serve` returns.
+   - The IDF connect step is the fifth exception: a step waits on esp-mqtt's `api_lock` for at most `MQTT_NETWORK_TIMEOUT_MS` on a dead link, and on the user's `on_connect` with no bound, since ADR 017 asks for a short callback and the tier warns past 1 s.
+   - On ESP-IDF the MQTT runner closes the session and returns when its last handle drops or its inputs close, `EspNowWorker::stop` joins the `espnow-tx` thread (also on drop), and `LinkSupervisor` joins its worker on drop.
+   - A second `run_sender` parks forever by design, after it logs an error.
+   - The exceptions and the open gaps are listed in [ladder-closure-v1](../features/archive/ladder-closure-v1.md#remaining-gaps-and-deferrals).
 7. Review rule (from [ADR 022](022-tier-parity-one-async-api.md) decision 10): a branch in a tier adapter that is not an error or event mapping is logic and moves into `juggler`.
 8. Per-chip behaviour is a runtime value passed in by the tier, not a `cfg` gate inside a machine.
    The ESP32-C3 TX-power clamp lives in the hal adapter, and the SoftAP gate (`esp_idf_esp_wifi_softap_support`) is tier build configuration.

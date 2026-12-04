@@ -19,12 +19,14 @@ Scenarios T1 to T6 cover connect, LWT, reconnect, resubscribe, publish under Wi-
 |:--------------------|:------------------------------|:---------------------------------------------------------------|
 | `WIFI_SSID`         | required                      | 2.4 GHz AP                                                     |
 | `WIFI_PASS`         | required                      | Wi-Fi password                                                 |
-| `MQTT_HOST`         | required                      | Broker IPv4 literal or LAN hostname (resolved through the DHCP DNS server, see `c6/dns-subscribe`) |
+| `MQTT_HOST`         | required                      | Broker IPv4 literal or LAN hostname (note 1) |
 | `MQTT_PORT`         | `1883`                        | Broker port                                                    |
 | `MQTT_CLIENT_ID`    | `hal-s3-mqtt` / `hal-c6-mqtt` | ≤ 23 bytes                                                     |
 | `MQTT_USER`         | unset                         | Optional username                                              |
 | `MQTT_PASS`         | unset                         | Optional password                                              |
 | `MQTT_TOPIC_PREFIX` | `rustyfarian/hal-mqtt`        | Topics are `<prefix>/status`, `<prefix>/cmd`, `<prefix>/tick`  |
+
+1. The hostname is resolved through the DHCP DNS server, see `c6/dns-subscribe`.
 
 ## Scenarios
 

@@ -31,11 +31,14 @@ Keepalive, QoS 0/1/2 handshakes and in-flight replay live inside the client; tra
 Pinned exactly, like the rest of the wave: the 0.13 line is five weeks old with five patch releases, and 0.13.5 changed flush semantics on 2026-10-11.
 Declared with `default-features = false`: `minimq`'s default feature is `defmt`, which would drag a `defmt` global logger requirement into every binary; without it the crate's log macros compile to no-ops.
 
-| Candidate | Deps added | Alloc | Protocol | Connection mgmt | Verdict |
-|:----------|:-----------|:------|:---------|:----------------|:--------|
-| **minimq 0.13.5** | `embassy-time 0.5.1`, `embedded-io-async 0.7`, `heapless 0.9`, `num_enum`, `serde`, `thiserror 2` | none (caller buffers) | MQTT 5 | keepalive, replay, Will inside | **Chosen** |
-| rust-mqtt 0.6.0 | `embedded-io-async 0.7`, `heapless 0.9`, `const_fn`; `alloc` or `bump` buffer provider | optional `alloc` | MQTT 5 | none by design (README) | Rejected |
-| hand-rolled over `mqttrs 0.4.1` | `mqttrs`, `heapless 0.7` (third copy) | none | MQTT 3.1.1 | all ours (~900 lines) | Runner-up |
+| Candidate | Deps added | Alloc | Connection mgmt | Verdict |
+|:----------|:-----------|:------|:----------------|:--------|
+| **minimq 0.13.5** (MQTT 5) | 6 crates, listed below | none (caller buffers) | keepalive, replay, Will inside | **Chosen** |
+| rust-mqtt 0.6.0 (MQTT 5) | `embedded-io-async 0.7`, `heapless 0.9`, `const_fn` | optional `alloc` | none by design (README) | Rejected |
+| hand-rolled over `mqttrs 0.4.1` (MQTT 3.1.1) | `mqttrs`, `heapless 0.7` (third copy) | none | all ours (~900 lines) | Runner-up |
+
+- `minimq` 0.13.5 adds `embassy-time 0.5.1`, `embedded-io-async 0.7`, `heapless 0.9`, `num_enum`, `serde`, and `thiserror 2`.
+- `rust-mqtt` 0.6.0 needs an `alloc` or `bump` buffer provider.
 
 Both published candidates are MQTT 5 only.
 Mosquitto ≥ 1.6 and every broker the three consumers run speak MQTT 5, so this is recorded as a constraint, not a blocker.

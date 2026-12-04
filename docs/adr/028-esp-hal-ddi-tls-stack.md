@@ -3,26 +3,27 @@
 ## Status
 
 Accepted (2026-12-01); proposed 2026-11-26.
-Builds on [ADR 027](027-ddi-transport-scope.md) (the TLS requirements of the DDI transport), [ADR 022](022-tier-parity-one-async-api.md) (tier parity) and [ADR 023](023-shared-logic-ladder.md) (shared logic in `juggler`).
-The decision is made; the esp-hal DDI transport refused `https://` with `TlsUnavailable` until 2026-11-29, when `plan::TLS_AVAILABLE` was flipped after the hardware acceptance (see the status lines below).
-2026-11-28: the maintainer decided that the esp-hal TLS session on this stack ships in 0.9.0, so `https://` is not released as a documented tier gap.
-2026-11-28: Mbed TLS links into a probe image on the three bare-metal chips, see [Link check (2026-11-28)](#link-check-2026-11-28).
-2026-11-29: the esp-hal TLS session code (`ota/ddi/session.rs`, `TlsConnection`) is built and linked for the bare-metal targets, has not run on any hardware, and `https://` is still refused with `TlsUnavailable`; the hardware acceptance follows in S1c.
-2026-11-29 (S1c, after the bench run): `plan::TLS_AVAILABLE` is `true`, the bench feature `ota-ddi-tls-acceptance` is removed, and every `ota-ddi` build serves `https://` with the compiled-in trust anchor and the wall clock set by the app.
-The TLS session passed its hardware acceptance on C3, C6 and S3, so the status stays Proposed only until the release images `hal_*_ddi_tls` (E3) are built.
-2026-11-29 (S4): the esp-hal transport serialises its TLS sessions to one at a time, a request that finds the session taken is refused at once without a connection, and the rerun on C3, C6 and S3 passed (bench `tls-acceptance`, 2/2 each).
-2026-11-30 (S3b): the `mqtts://` session is implemented in the library, and the one-at-a-time rule above stays a rule of the DDI transport (`TlsSlot`), because the MQTT session does not take that slot.
-An `mqtts://` session and a DDI `https://` session can therefore run at once, which is the heap question under Blockers.
-2026-12-01: the ESP-IDF tier follows the same rule (`ota/ddi/slot.rs`), so one DDI TLS session at a time on both tiers and the MQTT session stays outside that slot.
-2026-11-30 (E3a): the esp-hal wall clock is an SNTP example helper (`examples/common/sntp.rs`) over `sntpc` 0.11 and `sntpc-net-embassy` 0.11, and its pure server and floor rules are in `juggler::sntp`.
-Decision (2026-11-30): `sntpc` 0.11 over a hand-rolled packet codec, enabled by the `embassy-net` 0.9 bump (`embassy-sync` 0.8, `smoltcp` 0.13) that lets it resolve on the pinned wave, kept as an example helper and not library API, so the tiers stay at parity with the app owning SNTP.
-The SNTP helper passed the bench on C3, C6 and S3 (images `hal_c3_sntp`, `hal_c6_sntp` and `hal_esp32s3_sntp`, git revision 2e0569a, default server `pool.ntp.org`), which clears G13 for the default server.
-2026-11-30 (E3a, after the bench run): a code review changed the helper to retry through up to four resolved addresses and to bound the clock with `juggler::sntp::WALL_CLOCK_CEILING_SECS` (2036-02-07T06:28:16Z, the end of NTP era 0), and these two changes have not yet run on hardware.
-2026-12-01 (T28): the link probe (`tls_link_probe`, `TlsLinkReport`), the `hal_*_tls_link` examples, the `tls-link` bench checks and `just link-tls-hal` are removed, because the `hal_*_tls_acceptance` and `hal_*_ddi_tls` images link and run Mbed TLS; the link records below stay as history.
-2026-12-01 (E3): the release images `hal_c3_ddi_tls`, `hal_c6_ddi_tls` and `hal_esp32s3_ddi_tls` are built (ad2674d) and passed `ddi-tls-hal` 6/6 on C3, C6 and S3, which meets the condition the status line of 2026-11-29 set; the ADR is accepted.
-2026-12-01 (E3): the SNTP review changes of 2026-11-30, including the kiss-of-death address drop of ad2674d (E3b), ran on hardware in those runs, and the bench pass cited at 2e0569a was a pre-commit revision now in 1a73e93.
-2026-12-02: the esp-hal SNTP helper refuses a re-sync that steps the clock back by more than `juggler::sntp::MAX_NTP_STEP_BACK` (5 s) once an answer has set the clock in this boot, using the pure rule `juggler::sntp::check_ntp_step`; a refusal is `SntpError::SteppedBack` and counts as a failed attempt, forward steps are always taken, and the rule stays in the helper so trusted sources (RTC, GNSS, the TLS acceptance probe) may still set any time through `tls::set_wall_clock`.
-  The first answer of a boot is still checked only against the fixed `WALL_CLOCK_FLOOR_SECS` (2024-01-01) and the 2036 ceiling, so an on-path attacker at that moment still chooses the time; closing that needs an authenticated time source (NTS, Roughtime) or a trusted lower bound kept across reboots (bug 026); the ESP-IDF tier has no step-back rule yet (bug 025).
+
+- Builds on [ADR 027](027-ddi-transport-scope.md) (the TLS requirements of the DDI transport), [ADR 022](022-tier-parity-one-async-api.md) (tier parity) and [ADR 023](023-shared-logic-ladder.md) (shared logic in `juggler`).
+- The decision is made; the esp-hal DDI transport refused `https://` with `TlsUnavailable` until 2026-11-29, when `plan::TLS_AVAILABLE` was flipped after the hardware acceptance (see the status lines below).
+- 2026-11-28: the maintainer decided that the esp-hal TLS session on this stack ships in 0.9.0, so `https://` is not released as a documented tier gap.
+- 2026-11-28: Mbed TLS links into a probe image on the three bare-metal chips, see [Link check (2026-11-28)](#link-check-2026-11-28).
+- 2026-11-29: the esp-hal TLS session code (`ota/ddi/session.rs`, `TlsConnection`) is built and linked for the bare-metal targets, has not run on any hardware, and `https://` is still refused with `TlsUnavailable`; the hardware acceptance follows in S1c.
+- 2026-11-29 (S1c, after the bench run): `plan::TLS_AVAILABLE` is `true`, the bench feature `ota-ddi-tls-acceptance` is removed, and every `ota-ddi` build serves `https://` with the compiled-in trust anchor and the wall clock set by the app.
+- The TLS session passed its hardware acceptance on C3, C6 and S3, so the status stays Proposed only until the release images `hal_*_ddi_tls` (E3) are built.
+- 2026-11-29 (S4): the esp-hal transport serialises its TLS sessions to one at a time, a request that finds the session taken is refused at once without a connection, and the rerun on C3, C6 and S3 passed (bench `tls-acceptance`, 2/2 each).
+- 2026-11-30 (S3b): the `mqtts://` session is implemented in the library, and the one-at-a-time rule above stays a rule of the DDI transport (`TlsSlot`), because the MQTT session does not take that slot.
+- An `mqtts://` session and a DDI `https://` session can therefore run at once, which is the heap question under Blockers.
+- 2026-12-01: the ESP-IDF tier follows the same rule (`ota/ddi/slot.rs`), so one DDI TLS session at a time on both tiers and the MQTT session stays outside that slot.
+- 2026-11-30 (E3a): the esp-hal wall clock is an SNTP example helper (`examples/common/sntp.rs`) over `sntpc` 0.11 and `sntpc-net-embassy` 0.11, and its pure server and floor rules are in `juggler::sntp`.
+- Decision (2026-11-30): `sntpc` 0.11 over a hand-rolled packet codec, enabled by the `embassy-net` 0.9 bump (`embassy-sync` 0.8, `smoltcp` 0.13) that lets it resolve on the pinned wave, kept as an example helper and not library API, so the tiers stay at parity with the app owning SNTP.
+- The SNTP helper passed the bench on C3, C6 and S3 (images `hal_c3_sntp`, `hal_c6_sntp` and `hal_esp32s3_sntp`, git revision 2e0569a, default server `pool.ntp.org`), which clears G13 for the default server.
+- 2026-11-30 (E3a, after the bench run): a code review changed the helper to retry through up to four resolved addresses and to bound the clock with `juggler::sntp::WALL_CLOCK_CEILING_SECS` (2036-02-07T06:28:16Z, the end of NTP era 0), and these two changes have not yet run on hardware.
+- 2026-12-01 (T28): the link probe (`tls_link_probe`, `TlsLinkReport`), the `hal_*_tls_link` examples, the `tls-link` bench checks and `just link-tls-hal` are removed, because the `hal_*_tls_acceptance` and `hal_*_ddi_tls` images link and run Mbed TLS; the link records below stay as history.
+- 2026-12-01 (E3): the release images `hal_c3_ddi_tls`, `hal_c6_ddi_tls` and `hal_esp32s3_ddi_tls` are built (ad2674d) and passed `ddi-tls-hal` 6/6 on C3, C6 and S3, which meets the condition the status line of 2026-11-29 set; the ADR is accepted.
+- 2026-12-01 (E3): the SNTP review changes of 2026-11-30, including the kiss-of-death address drop of ad2674d (E3b), ran on hardware in those runs, and the bench pass cited at 2e0569a was a pre-commit revision now in 1a73e93.
+- 2026-12-02: the esp-hal SNTP helper refuses a re-sync that steps the clock back by more than `juggler::sntp::MAX_NTP_STEP_BACK` (5 s) once an answer has set the clock in this boot, using the pure rule `juggler::sntp::check_ntp_step`; a refusal is `SntpError::SteppedBack` and counts as a failed attempt, forward steps are always taken, and the rule stays in the helper so trusted sources (RTC, GNSS, the TLS acceptance probe) may still set any time through `tls::set_wall_clock`.
+- The first answer of a boot is still checked only against the fixed `WALL_CLOCK_FLOOR_SECS` (2024-01-01) and the 2036 ceiling, so an on-path attacker at that moment still chooses the time; closing that needs an authenticated time source (NTS, Roughtime) or a trusted lower bound kept across reboots (bug 026); the ESP-IDF tier has no step-back rule yet (bug 025).
 
 ## Context
 

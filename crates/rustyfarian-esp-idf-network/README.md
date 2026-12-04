@@ -211,19 +211,33 @@ Design detail: [Wi-Fi suspend, resume and deep sleep](https://github.com/datenko
 | Inbound messages       | `on_message` callback and/or the `receive()` queue                                     | `receive()` channel; no callback                                 |
 | Inbound retain and QoS | Not reported (retain is always false, QoS always `AtMostOnce`)                         | Reported                                                         |
 | MQTT lifecycle hooks   | `on_connect` and `on_disconnect` callbacks                                             | None; watch `state()` and `connect_count()`                      |
-| MQTT message limits    | Inbound payload up to `MAX_INBOUND_PAYLOAD_LEN` (16 KiB), `INBOUND_QUEUE_DEPTH` 8, no topic cap | Topic `MAX_TOPIC_LEN` (64 B), payload `MAX_PAYLOAD_LEN` (256 B), `INBOUND_QUEUE_DEPTH` 4 |
-| MQTT sync publish      | `enqueue` does not wait for queue room, drops the oldest held message when the queue is full, and can block on esp-mqtt's lock during a reconnect | None; `try_publish` refuses with `WouldBlock`                    |
+| MQTT message limits    | Payload up to `MAX_INBOUND_PAYLOAD_LEN` (16 KiB) | Topic `MAX_TOPIC_LEN` (64 B), payload `MAX_PAYLOAD_LEN` (256 B) |
+| MQTT sync publish      | `enqueue` does not wait for queue room | None; `try_publish` refuses with `WouldBlock`                    |
 | Acknowledged publish   | `publish_acked` blocks until the broker's PUBACK (QoS 1)                               | None; `publish` returning `Ok` means queued                      |
-| MQTT setup             | `build(&wifi)` returns the handle; `build_and_wait` blocks with a status LED           | `build(stack)` once per boot returns the handle and an `MqttRunner` for a firmware task; `'static` config and topics; the handle is `Copy` |
+| MQTT setup             | `build(&wifi)` returns the handle; `build_and_wait` blocks with a status LED           | `build(stack)` once per boot returns the handle and an `MqttRunner` |
 | MQTT stop              | The client stops when the last `MqttHandle` clone drops                                | Never; `MqttRunner::run` does not return                         |
 | Executor               | std threads; `block_on` for the async app                                              | `esp-rtos` plus the embassy executor                             |
-| Suspend call           | Blocking; the radio is stopped when it returns, so `wait_suspended()` is ready at once | Non-blocking signal; `wait_suspended()` completes once suspended |
-| ESP-NOW sender         | Worker thread `espnow-tx` (6 KiB stack), started by the constructors, joined on drop    | `run_sender()` in a firmware task; without it async sends and scans fail with `NoSenderRunner` |
-| ESP-NOW sync send      | `send_and_wait(mac, data, timeout_ms)` queues behind async sends; `send` gives up after `SEND_QUEUE_DEADLINE` (1 s) | `send_and_wait(mac, data)`, no timeout; bypasses the queue and returns `Busy` while a send is in flight |
+| Suspend call           | Blocking; radio stopped on return, `wait_suspended()` ready at once | Non-blocking signal; `wait_suspended()` completes once suspended |
+| ESP-NOW sender         | Worker thread `espnow-tx` (6 KiB stack)    | `run_sender()` in a firmware task |
+| ESP-NOW sync send      | `send_and_wait(mac, data, timeout_ms)` queues behind async sends | `send_and_wait(mac, data)`, no timeout |
 | ESP-NOW blocking scan  | `scan_for_peer_blocking`, `init_with_radio_scanning`                                   | Async `scan_for_peer` only                                       |
-| ESP-NOW receive queue  | 32 frames by default (`init_with_capacity` sets it); a frame at a full queue is dropped and counted in a warning | 10 frames, fixed by `esp-radio`; drops the oldest |
-| ESP-NOW `try_recv`     | Draws from the same queue as `receive`; a frame taken there is not seen by `receive`   | Returns `None`                                                   |
+| ESP-NOW receive queue  | 32 frames by default (`init_with_capacity` sets it) | 10 frames, fixed by `esp-radio`; drops the oldest |
+| ESP-NOW `try_recv`     | Draws from the same queue as `receive`   | Returns `None`                                                   |
 | ESP-NOW stop           | `shutdown()` or drop                                                                   | `shutdown()` only; no `Drop`, because futures borrow the handle  |
+
+- MQTT message limits: IDF `INBOUND_QUEUE_DEPTH` is 8, and there is no topic cap.
+- MQTT message limits: HAL `INBOUND_QUEUE_DEPTH` is 4.
+- MQTT sync publish: IDF `enqueue` drops the oldest held message when the queue is full.
+- MQTT sync publish: IDF `enqueue` can block on esp-mqtt's lock during a reconnect.
+- MQTT setup: HAL `MqttRunner` is for a firmware task.
+- MQTT setup: HAL config and topics are `'static`.
+- MQTT setup: HAL handle is `Copy`.
+- ESP-NOW sender: IDF starts the `espnow-tx` worker from the constructors and joins it on drop.
+- ESP-NOW sender: without `run_sender()`, async sends and scans fail with `NoSenderRunner`.
+- ESP-NOW sync send: IDF `send` gives up after `SEND_QUEUE_DEADLINE` (1 s).
+- ESP-NOW sync send: HAL `send_and_wait` bypasses the queue and returns `Busy` while a send is in flight.
+- ESP-NOW receive queue: IDF drops a frame that arrives at a full queue and counts it in a warning.
+- ESP-NOW `try_recv`: on IDF, a frame taken there is not seen by `receive`.
 
 ## Integration with juggler
 

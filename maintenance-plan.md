@@ -112,7 +112,9 @@ Current advisory exceptions in `deny.toml`:
 
 | Advisory          | Reason                                                                                                       | Tracking                                             |
 |:------------------|:-------------------------------------------------------------------------------------------------------------|:-----------------------------------------------------|
-| RUSTSEC-2023-0089 | `atomic-polyfill` unmaintained, transitive via `lorawan-device 0.12 → heapless 0.7.x` — no safe upgrade path | Revisit when `lorawan-device` drops `heapless 0.7.x` |
+| RUSTSEC-2023-0089 | `atomic-polyfill` unmaintained; no safe upgrade path | Revisit when `lorawan-device` drops `heapless 0.7.x` |
+
+- `atomic-polyfill` is transitive via `lorawan-device 0.12 → heapless 0.7.x`.
 
 ---
 

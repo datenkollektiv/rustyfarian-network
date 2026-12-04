@@ -32,11 +32,16 @@ Domain features are feature-gated per crate:
 
 | Path | Role |
 |:-----|:-----|
-| `crates/rustyfarian-esp-hal-network/src/espnow/mod.rs` | `EspNowConfig`, `EspHalEspNowError`, `RadioError`, pure validation and frame mapping (host-tested); re-exports the `juggler::espnow` contract |
-| `crates/rustyfarian-esp-hal-network/src/espnow/cell.rs` | critical-section take-out cell (`TakeCell`/`Lease`), `SharedCopy`, process-wide `Singleton` (host-tested; the C3 has no atomic CAS) |
-| `crates/rustyfarian-esp-hal-network/src/espnow/driver.rs` | `EspHalEspNow` over `esp-radio` `esp_now`, chip-gated to `esp32c3`/`esp32c6`; `from_controller` and `new_owned`, async send/recv/`scan_for_peer`, the sender runner `run_sender` |
+| `crates/rustyfarian-esp-hal-network/src/espnow/mod.rs` | `EspNowConfig`, `EspHalEspNowError`, `RadioError` |
+| `crates/rustyfarian-esp-hal-network/src/espnow/cell.rs` | critical-section take-out cell (`TakeCell`/`Lease`) |
+| `crates/rustyfarian-esp-hal-network/src/espnow/driver.rs` | `EspHalEspNow` over `esp-radio` `esp_now` |
 | `crates/juggler/src/espnow/scan.rs` | `ScanMachine`, the clock-injected scan state machine shared by both tiers |
-| `crates/rustyfarian-esp-hal-network/examples/hal_c6_espnow_sta_coordinator.rs`, `crates/rustyfarian-esp-hal-network/examples/hal_c3_espnow_peer.rs` | hardware examples (build with `just build-example`) |
+| ESP-NOW examples (listed below) | hardware examples (build with `just build-example`) |
+
+- `crates/rustyfarian-esp-hal-network/src/espnow/mod.rs` holds pure validation and frame mapping (host-tested) and re-exports the `juggler::espnow` contract.
+- `crates/rustyfarian-esp-hal-network/src/espnow/cell.rs` holds `SharedCopy` and the process-wide `Singleton` (host-tested; the C3 has no atomic CAS).
+- `crates/rustyfarian-esp-hal-network/src/espnow/driver.rs` is chip-gated to `esp32c3`/`esp32c6`, with `from_controller` and `new_owned`, async send/recv/`scan_for_peer`, and the sender runner `run_sender`.
+- Examples: `crates/rustyfarian-esp-hal-network/examples/hal_c6_espnow_sta_coordinator.rs` and `crates/rustyfarian-esp-hal-network/examples/hal_c3_espnow_peer.rs`.
 
 `esp-radio` ESP-NOW pitfalls to keep in mind when touching this module:
 
@@ -91,15 +96,22 @@ just portal-save <host> <extras> <key_len> <value_len>  # post the provisioning 
 just ci-fmt ci-deny ci-test ci-clippy ci-audit  # CI host jobs on stable (RUSTUP_TOOLCHAIN=stable); ci-check, ci-check-sta-only, ci-clippy-idf, ci-clippy-hal, ci-build-examples need the ESP toolchain
 ```
 
-Run `just fmt` before `just verify` — the latter's `fmt-check` will reject unformatted code.
-CI (`.github/workflows`) calls the shared `datenkollektiv/rustyfarian-ci@v1` workflow for host checks and the shared Xtensa/ESP-IDF setup actions for the rest; every job runs one `just ci-<job>` recipe (the `ci` group), so a local `just ci-<job>` reproduces it.
-`just act [job]` runs the GitHub Actions jobs locally via act (Docker); `RUSTYFARIAN_CI=../rustyfarian-ci just act <job>` tests an unpushed checkout of the shared workflows.
-The ESP-IDF jobs' `IDF_VERSION` must equal `ESP_IDF_VERSION` in `.cargo/config.toml`.
-`just verify` compiles no device target; `just verify-idf` compiles the workspace default target (`riscv32imac-esp-espidf`), `just verify-hal` the bare-metal checks, and `just build-example <name>` validates Xtensa IDF and bare-metal examples.
-`just verify-idf` also lints only that target — run `just clippy-hal` to lint the bare-metal crate on `riscv32imc`/`riscv32imac`/`xtensa-esp32s3` before committing changes to it.
-The pure tier (`juggler`) iterates fast without the ESP toolchain — see `just test` (all tests), or target specific domains via `-p juggler --features wifi,mock` etc.
-Bare-metal and ESP-IDF builds are isolated into `target/hal` and `target/idf` (host/IDE builds use `target/ide`); this routing is automatic.
-On macOS, `just ramdisk attach` optionally backs those directories with a RAM disk for faster builds, and `just doctor` reports the resolved target dirs and RAM disk status.
+- Run `just fmt` before `just verify`, because the latter's `fmt-check` rejects unformatted code.
+- CI (`.github/workflows`) calls the shared `datenkollektiv/rustyfarian-ci@v1` workflow for host checks.
+- CI uses the shared Xtensa/ESP-IDF setup actions for the rest.
+- Every CI job runs one `just ci-<job>` recipe (the `ci` group), so a local `just ci-<job>` reproduces it.
+- `just act [job]` runs the GitHub Actions jobs locally via act (Docker).
+- `RUSTYFARIAN_CI=../rustyfarian-ci just act <job>` tests an unpushed checkout of the shared workflows.
+- The ESP-IDF jobs' `IDF_VERSION` must equal `ESP_IDF_VERSION` in `.cargo/config.toml`.
+- `just verify` compiles no device target.
+- `just verify-idf` compiles the workspace default target (`riscv32imac-esp-espidf`).
+- `just verify-hal` runs the bare-metal checks.
+- `just build-example <name>` validates Xtensa IDF and bare-metal examples.
+- `just verify-idf` also lints only that target; run `just clippy-hal` to lint the bare-metal crate on `riscv32imc`/`riscv32imac`/`xtensa-esp32s3` before committing changes to it.
+- The pure tier (`juggler`) iterates fast without the ESP toolchain; see `just test` (all tests), or target specific domains via `-p juggler --features wifi,mock` etc.
+- Bare-metal and ESP-IDF builds are isolated into `target/hal` and `target/idf` (host/IDE builds use `target/ide`); this routing is automatic.
+- On macOS, `just ramdisk attach` optionally backs those directories with a RAM disk for faster builds.
+- On macOS, `just doctor` reports the resolved target dirs and RAM disk status.
 
 ## Key Conventions
 
@@ -127,18 +139,19 @@ On macOS, `just ramdisk attach` optionally backs those directories with a RAM di
   Those are failures that took >15 min to diagnose, or root causes not obvious from the error message.
   Read it before debugging anything ESP-IDF / `esp-hal` / LoRaWAN.
 - **Cross-repo git deps** must be pinned with `tag` or `rev` — the workspace pulls in `links = "..."` crates that fail to resolve if upstream bumps without coordination.
+- **Family wave:** the root `Cargo.toml` declares the wave (`[workspace.metadata.rustyfarian] wave`), whose file in rustyfarian-ci owns the stack, family-crate and bench versions; move them only together, and check with `RUSTYFARIAN_CI=../rustyfarian-ci just wave`.
 - **Dependency hygiene:** `just deny` (licenses + advisories + bans), `just audit` (RUSTSEC advisories), and `just machete` (unused declared dependencies).
   `just machete` should report nothing.
   Any `[package.metadata.cargo-machete] ignored` entry must carry a justification comment explaining why the dependency is retained.
   Examples: build-only like `embuild`, or reserved for pending wiring like `lorawan-device`.
 - **Never commit real credentials — not even in example doc comments.**
-  This is a public repo.
-  Real LoRaWAN keys (`AppKey`), Wi-Fi PSKs, and tokens must live only in the git-ignored `.env`, never in `.rs` / `.md` source.
-  Setup examples must use obvious placeholders (`0123456789ABCDEF`, `00112233445566778899AABBCCDDEEFF`, all-zeros).
-  A realistic-looking key in a doc comment reads as real and gets indexed by secret scanners.
-  A DevEUI/JoinEUI is a device identifier (not secret) but should also be a placeholder so docs do not point at a live device.
-  If a real secret is ever committed, treat it as compromised: rotate it at the source (TTN, AP) first.
-  Scrubbing the file does not un-publish pushed history.
+  - This is a public repo.
+  - Real LoRaWAN keys (`AppKey`), Wi-Fi PSKs, and tokens must live only in the git-ignored `.env`, never in `.rs` / `.md` source.
+  - Setup examples must use obvious placeholders (`0123456789ABCDEF`, `00112233445566778899AABBCCDDEEFF`, all-zeros).
+  - A realistic-looking key in a doc comment reads as real and gets indexed by secret scanners.
+  - A DevEUI/JoinEUI is a device identifier (not secret) but should also be a placeholder so docs do not point at a live device.
+  - If a real secret is ever committed, treat it as compromised: rotate it at the source (TTN, AP) first.
+  - Scrubbing the file does not un-publish pushed history.
 - **License:** dual MIT / Apache-2.0 (see `LICENSE-MIT` / `LICENSE-APACHE`).
 
 ## Coding Principles
@@ -166,5 +179,5 @@ On macOS, `just ramdisk attach` optionally backs those directories with a RAM di
 | `Cargo.toml` (workspace root) | Workspace deps (incl. pinned cross-repo `rustyfarian-ws2812` git deps), lints        |
 | `docs/project-lore.md`        | Non-obvious failure patterns and root causes                                         |
 | `docs/ROADMAP.md`             | Current priorities, blocked items, post-v0.1.0 backlog                               |
-| `docs/adr/`                   | Architecture decisions (HAL tiering, ESP-NOW init, Wi-Fi non-blocking connect, etc.) |
+| `docs/adr/`                   | ADRs: HAL tiering, ESP-NOW init, Wi-Fi non-blocking connect, etc.                    |
 | `VISION.md`                   | North star, long-term goals, non-goals                                               |

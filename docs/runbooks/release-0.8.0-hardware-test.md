@@ -50,10 +50,20 @@ A cell the code does not support is N/A, not a failure.
 
 | Chip                                        | ESP-IDF tier                                                                                                                                 | esp-hal tier                                                                                              |
 |:--------------------------------------------|:---------------------------------------------------------------------------------------------------------------------------------------------|:----------------------------------------------------------------------------------------------------------|
-| ESP32-C3 (Super Mini)                       | New: `c3/ddi`. Re-run on v6.1: `c3/mqtt`, `c3/reentry`, `c3/ota-runtime`, the ESP-NOW scout checks, the C3 portal prefill (manual).          | Stands from 0.7.0 except the smoke and soak checks. Re-run: `c3/connect`, `c3/mqtt-lwt`, `c3/soak`, `c3/ota`, `c3/ota-rollback`, the C3 hal provisioning extras (manual).         |
-| ESP32-C6                                    | New: `c6/ddi`, the first run of the rollback-enabled OTA bootloader on C6. Re-run on v6.1: `c6/connect`, `c6/mqtt`.                          | Stands from 0.7.0 except the smoke and soak checks. Re-run: `c6/connect` (esp-hal twin), `c6/mqtt-lwt`, `c6/mqtt-scenarios`, `c6/soak`, `c6/provision`. ESP-NOW stands from 0.7.0.                                      |
-| ESP32-S3 (CrowPanel, Heltec V3)             | Re-run on v6.1: the attended steps of `s3/mqtt-lwt` and `s3/mqtt-scenarios`, and `s3/suspend`. OTA and provisioning N/A. LoRa: waived, see Decisions. | Stands from 0.7.0. Re-run: `s3/suspend`, `s3/ota`, `s3/ota-rollback`, `s3/provision`. ESP-NOW N/A.        |
-| ESP32 classic (WROOM DevKit or Feather V2)  | Re-run on v6.1: `esp32/mqtt`.                                                                                                                | Stands from 0.7.0 (`esp32/connect`, `esp32/mqtt-lwt`, `esp32/soak`). Provisioning and ESP-NOW N/A.         |
+| ESP32-C3 (Super Mini)                       | New: `c3/ddi`. Re-run on v6.1 (note 1).          | Stands from 0.7.0 except the smoke and soak checks. Re-run (note 2).         |
+| ESP32-C6                                    | New: `c6/ddi` (note 3). Re-run on v6.1: `c6/connect`, `c6/mqtt`.                          | Stands from 0.7.0 except the smoke and soak checks. Re-run (note 4).                                      |
+| ESP32-S3 (CrowPanel, Heltec V3)             | Re-run on v6.1 (note 5). OTA and provisioning N/A. | Stands from 0.7.0. Re-run (note 6). ESP-NOW N/A.        |
+| ESP32 classic (WROOM DevKit or Feather V2)  | Re-run on v6.1: `esp32/mqtt`.                                                                                                                | Stands from 0.7.0 (note 7). Provisioning and ESP-NOW N/A.         |
+
+1. ESP32-C3 ESP-IDF re-run on v6.1: `c3/mqtt`, `c3/reentry`, `c3/ota-runtime`, the ESP-NOW scout checks, the C3 portal prefill (manual).
+2. ESP32-C3 esp-hal re-run: `c3/connect`, `c3/mqtt-lwt`, `c3/soak`, `c3/ota`, `c3/ota-rollback`, the C3 hal provisioning extras (manual).
+3. `c6/ddi` is the first run of the rollback-enabled OTA bootloader on C6.
+4. ESP32-C6 esp-hal re-run: `c6/connect` (esp-hal twin), `c6/mqtt-lwt`, `c6/mqtt-scenarios`, `c6/soak`, `c6/provision`.
+   - ESP-NOW stands from 0.7.0.
+5. ESP32-S3 ESP-IDF re-run on v6.1: the attended steps of `s3/mqtt-lwt` and `s3/mqtt-scenarios`, and `s3/suspend`.
+   - LoRa: waived, see Decisions.
+6. ESP32-S3 esp-hal re-run: `s3/suspend`, `s3/ota`, `s3/ota-rollback`, `s3/provision`.
+7. ESP32 classic esp-hal: stands from 0.7.0, `esp32/connect`, `esp32/mqtt-lwt`, `esp32/soak`.
 
 ## Checks
 

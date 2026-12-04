@@ -295,21 +295,53 @@ The payloads of the first boot carry that boot's id, and the update's image has 
 
 Part (a), per board and tier; the figures are bytes unless stated, and `—` means the release image does not log the figure.
 
-| Figure | C3 esp-hal | C6 esp-hal | S3 esp-hal | C3 ESP-IDF | C6 ESP-IDF |
-|:-------|:-----------|:-----------|:-----------|:-----------|:-----------|
-| Heap free at boot (`phase=boot heap_free`) | 139,264 | 139,264 | 139,264 | — | — |
-| Idle heap free with `mqtts://` up, before the update (`idle_heap_free`) | 56,856 | 54,536 | 56,796 | — | — |
-| Handshake peak, the heap minimum before the update (`idle_heap_min`) | 19,684 | 16,904 | 20,300 | — | — |
-| Heap minimum during the update, since boot (summary `heap_min`; ESP-IDF: `[app] restart` `heap min free`) | 19,684 | 16,904 | 19,860 | 32,160 | 137,360 |
-| Heap free with `mqtts://` up after the update (`after_heap_free`; ESP-IDF: status `heap free`) | 56,712 | 54,516 | 56,652 | 93,664 | 199,052 |
-| Main stack minimum free (summary `stack_min`; ESP-IDF: status `main stack min free` after the update) | 116,116 of 137,336 | 217,116 of 238,352 | 131,432 of 153,096 | 27,928 | 28,016 |
-| Worker stack minimum free (ESP-IDF status `worker stack min free`) | — | — | — | 10,268 | 9,984 |
-| Download stack minimum free (ESP-IDF restart line `caller stack min free`) | — | — | — | 6,752 | 6,624 |
-| MQTT TLS handshake, ms (`mqtt_handshake_ms`; ESP-IDF: connected minus connecting timestamp) | 1,104 | 1,878 | 2,478 | 1,560 | 660 |
-| DDI poll TLS handshake, ms (first `[ota] DDI TLS: handshake … in N ms` in the job log) | 2,100 to 2,200 first after boot, about 1,100 later | about 1,070 first after boot, about 980 later | about 1,410 first after boot, about 1,300 later | — | — |
-| DDI download TLS handshake, ms (`download_handshake_ms`) | 1,099 | 977 | 1,294 | — | — |
-| C3 only: MQTT handshake below the 5 s `connection_timeout` | yes | — | — | yes | — |
-| Verdict and log name, date, revision, `V` | PASS 9/9 on 2026-12-01, `f963de0`, `V=1.2.0`, `measure-ddi-tls-measure-hal-c3-20261201-093343.log`; repeated PASS 9/9 on the uncommitted fixes, `V=1.3.0`, `measure-ddi-tls-measure-hal-c3-20261201-225822.log` (heap minimum 19,664) | PASS 9/9 on 2026-12-01 (uncommitted on `f963de0`), `V=1.3.0`, `measure-ddi-tls-measure-hal-c6-20261201-223345.log`; five earlier boots reported 1005 for the ESP-IDF NVS pages left in `nvs` | PASS 9/9 on 2026-12-01 (uncommitted on `f963de0`, with the summary drain fix), `V=1.3.1`, `measure-ddi-tls-measure-hal-s3-20261201-225416.log`; one earlier boot reported 1005, and the 1.3.0 run timed out because the reset cut the summary line | PASS 7/7 on 2026-12-01 after the ESP-IDF slot fix and the slot growth (uncommitted on `f963de0`), `V=1.3.0`, `measure-ddi-tls-measure-idf-c3-20261201-222454.log`; the poll during the download was deferred | PASS 7/7 on 2026-12-01 (uncommitted on `f963de0`), `V=1.3.0`, `measure-ddi-tls-measure-idf-c6-20261201-223728.log`; the poll during the download was deferred |
+### esp-hal tier
+
+| Figure | C3 esp-hal | C6 esp-hal | S3 esp-hal |
+|:-------|:-----------|:-----------|:-----------|
+| Heap free at boot (`phase=boot heap_free`) | 139,264 | 139,264 | 139,264 |
+| Idle heap free with `mqtts://` up, before the update (`idle_heap_free`) | 56,856 | 54,536 | 56,796 |
+| Handshake peak, the heap minimum before the update (`idle_heap_min`) | 19,684 | 16,904 | 20,300 |
+| Heap minimum during the update, since boot (summary `heap_min`) | 19,684 | 16,904 | 19,860 |
+| Heap free with `mqtts://` up after the update (`after_heap_free`) | 56,712 | 54,516 | 56,652 |
+| Main stack minimum free (summary `stack_min`) | 116,116 of 137,336 | 217,116 of 238,352 | 131,432 of 153,096 |
+| MQTT TLS handshake, ms (`mqtt_handshake_ms`) | 1,104 | 1,878 | 2,478 |
+| DDI poll TLS handshake, ms (note 1) | 2,100 to 2,200 first after boot, about 1,100 later | about 1,070 first after boot, about 980 later | about 1,410 first after boot, about 1,300 later |
+| DDI download TLS handshake, ms (`download_handshake_ms`) | 1,099 | 977 | 1,294 |
+| C3 only: MQTT handshake below the 5 s `connection_timeout` | yes | — | — |
+| Verdict and log name, date, revision, `V` | PASS 9/9 (note 2) | PASS 9/9 (note 3) | PASS 9/9 (note 4) |
+
+1. First `[ota] DDI TLS: handshake … in N ms` line in the job log.
+2. C3 esp-hal verdicts:
+   - PASS 9/9 on 2026-12-01, `f963de0`, `V=1.2.0`, `measure-ddi-tls-measure-hal-c3-20261201-093343.log`.
+   - Repeated PASS 9/9 on the uncommitted fixes, `V=1.3.0`, `measure-ddi-tls-measure-hal-c3-20261201-225822.log` (heap minimum 19,664).
+3. C6 esp-hal verdicts:
+   - PASS 9/9 on 2026-12-01 (uncommitted on `f963de0`), `V=1.3.0`, `measure-ddi-tls-measure-hal-c6-20261201-223345.log`.
+   - Five earlier boots reported 1005 for the ESP-IDF NVS pages left in `nvs`.
+4. S3 esp-hal verdicts:
+   - PASS 9/9 on 2026-12-01 (uncommitted on `f963de0`, with the summary drain fix), `V=1.3.1`, `measure-ddi-tls-measure-hal-s3-20261201-225416.log`.
+   - One earlier boot reported 1005.
+   - The 1.3.0 run timed out because the reset cut the summary line.
+
+### ESP-IDF tier
+
+| Figure | C3 ESP-IDF | C6 ESP-IDF |
+|:-------|:-----------|:-----------|
+| Heap minimum during the update, since boot (`[app] restart` `heap min free`) | 32,160 | 137,360 |
+| Heap free with `mqtts://` up after the update (status `heap free`) | 93,664 | 199,052 |
+| Main stack minimum free (status `main stack min free` after the update) | 27,928 | 28,016 |
+| Worker stack minimum free (ESP-IDF status `worker stack min free`) | 10,268 | 9,984 |
+| Download stack minimum free (ESP-IDF restart line `caller stack min free`) | 6,752 | 6,624 |
+| MQTT TLS handshake, ms (connected minus connecting timestamp) | 1,560 | 660 |
+| C3 only: MQTT handshake below the 5 s `connection_timeout` | yes | — |
+| Verdict and log name, date, revision, `V` | PASS 7/7 (note 5) | PASS 7/7 (note 6) |
+
+5. C3 ESP-IDF verdict:
+   - PASS 7/7 on 2026-12-01 after the ESP-IDF slot fix and the slot growth (uncommitted on `f963de0`), `V=1.3.0`, `measure-ddi-tls-measure-idf-c3-20261201-222454.log`.
+   - The poll during the download was deferred.
+6. C6 ESP-IDF verdict:
+   - PASS 7/7 on 2026-12-01 (uncommitted on `f963de0`), `V=1.3.0`, `measure-ddi-tls-measure-idf-c6-20261201-223728.log`.
+   - The poll during the download was deferred.
 
 Part (b), per board; each run is one submission and one checker epoch per boot.
 
@@ -317,7 +349,7 @@ Part (b), per board; each run is one submission and one checker epoch per boot.
 |:-------|:-----------|:-----------|
 | Published before the update (summary `published`) | 13,592 | 14,848 |
 | Refused publishes before the update (summary `publish_failed`) | 1,891 | 1,440 |
-| Received by the checker for that boot (`received`) | 13,538 (seq 0 to 13,537; the last 54 accepted publishes were still queued at the update's reset) | 14,847 (seq 0 to 14,846; the last accepted publish was still queued at the reset) |
+| Received by the checker for that boot (`received`) | 13,538 (seq 0 to 13,537; note 7) | 14,847 (seq 0 to 14,846; note 8) |
 | Unique, missing in ranges (`unique`, `missing`) | 13,538, 0 | 14,847, 0 |
 | Duplicates and out-of-order (expected 0) | 0, 0 | 0, 0 |
 | Corrupt payloads (`corrupt`, must be 0) | 0 | 0 |
@@ -325,7 +357,17 @@ Part (b), per board; each run is one submission and one checker epoch per boot.
 | Reconnects in the window (`[mqtt] connected` lines minus one) | 0 | 0 |
 | `tls write interrupted` lines (expected 0) | 0 | 0 |
 | Update healthy with `mqtts://` up after the reboot (yes or no) | yes | yes |
-| Verdict, date, revision, `V` and log name | PASS 6/6 on 2026-12-01 (uncommitted on `f963de0`), `V=1.3.1`, `measure-mqtts-squeeze-hal-c3-20261201-230923.log`; the relay stalled reads for 8 s 18 times over both boots | PASS 6/6 on 2026-12-01 (uncommitted on `f963de0`), `V=1.3.3`, `measure-mqtts-squeeze-hal-s3-20261201-231526.log`; the 1.3.2 run at 23:01 also passed, but its broker counts were lost to a checker bug fixed the same night |
+| Verdict, date, revision, `V` and log name | PASS 6/6 (note 9) | PASS 6/6 (note 10) |
+
+7. C3 esp-hal received: the last 54 accepted publishes were still queued at the update's reset.
+8. S3 esp-hal received: the last accepted publish was still queued at the reset.
+9. C3 esp-hal squeeze verdict:
+   - PASS 6/6 on 2026-12-01 (uncommitted on `f963de0`), `V=1.3.1`, `measure-mqtts-squeeze-hal-c3-20261201-230923.log`.
+   - The relay stalled reads for 8 s 18 times over both boots.
+10. S3 esp-hal squeeze verdict:
+   - PASS 6/6 on 2026-12-01 (uncommitted on `f963de0`), `V=1.3.3`, `measure-mqtts-squeeze-hal-s3-20261201-231526.log`.
+   - The 1.3.2 run at 23:01 also passed.
+   - Its broker counts were lost to a checker bug fixed the same night.
 
 ## Open risks
 

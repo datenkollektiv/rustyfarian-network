@@ -12,13 +12,38 @@ Connect the USB port wired to the chip's USB-Serial-JTAG (the DevKitC has two).
 | `dns-subscribe` | `hal_c6_mqtt_lwt` | broker by hostname, runtime subscribe, delivery across a broker restart | `MQTT_HOST=bench-broker` |
 | `dns-unresolvable` | `hal_c6_mqtt_lwt` | unresolvable broker name retries every 10 s | |
 | `provision` | `hal_c6_provision_mqtt` | portal record with two extras survives a power cut | a person joins the SoftAP and replugs |
-| `ddi-idf` | `idf_c6_ddi` | DDI OTA against a lab server: forced update, `up_to_date` and chip gate (1007), cancel and reset mid-download, rollback (1004) and its sticky refusal, wrong sha256 (1002), each row probed on the server | lab DDI server (`DDI_MGMT_*`), local broker, seven bundles published with `just ddi-publish`, see header |
-| `ddi-hal` | `hal_c6_ddi` | the `ddi-idf` chain step for step on the esp-hal tier, same patterns, only the example names differ | as `ddi-idf`, with `hal_*` bundles |
-| `mqtts-acceptance` | `hal_c6_mqtts_acceptance`, `idf_c6_mqtts_acceptance` | `mqtts://` on both tiers: closed while the wall clock is unset, connects once it is set, 20 QoS 1 messages and one 256-byte message round-trip (ADR 028, D8) | lab CA (`just ddi-lab-ca`), `LOCAL_MQTT_TLS=1 just mosquitto up`, `MQTT_HOST`, `DDI_CA_CERT`, `DDI_WALL_CLOCK_SECS`, `MQTTS_PORT=8448`, see header |
-| `mqtts-refusal` | `hal_c6_mqtts_acceptance`, `idf_c6_mqtts_acceptance` | `mqtts://` on both tiers refuses a broker certificate from another CA and never connects | as `mqtts-acceptance`, with `MQTTS_PORT=8449` and `MQTTS_ACCEPT_REFUSAL=1` |
-| `ddi-tls-hal` | `hal_c6_ddi_tls` | esp-hal DDI over `https://` with the `mqtts://` nudge (E3): SNTP wall clock, update over TLS, healthy with `mqtts://` up, heap reading | lab CA (`just ddi-lab-ca`), `LOCAL_MQTT_TLS=1 just mosquitto up`, `just ddi-proxy-tls valid-ip` on 8443, an update assigned, `DDI_*`, `MQTT_HOST`, `MQTTS_PORT=8448`, see header |
-| `ddi-tls-idf` | `idf_c6_ddi_tls` | ESP-IDF DDI over `https://` with the `mqtts://` nudge (S1a, S3): `EspSntp` clock, update over TLS, healthy with `mqtts://` up | lab CA (`just ddi-lab-ca`), `LOCAL_MQTT_TLS=1 just mosquitto up`, `just ddi-proxy-tls valid-ip` on 8443, an update assigned, `DDI_*`, `MQTT_HOST`, `MQTTS_PORT=8448`, see header |
-| `ddi-tls-measure-hal` | `hal_c6_ddi_tls_measure` | esp-hal TLS heap and stack measurement (ADR 028): boot marks, idle heap with `mqtts://` up, handshake durations, heap and stack minimums through the update, the new image's idle heap | as `ddi-tls-hal`, with an update assigned after the nudge is registered, see `bench/runbook/ddi-tls-measure.md` |
-| `ddi-tls-measure-idf` | `idf_c6_ddi_tls` | ESP-IDF heap and stack marks of the release image (ADR 028): the download stack and heap minimums at the restart, the status line after the update, the `mqtts://` connect timing | as `ddi-tls-idf`, see `bench/runbook/ddi-tls-measure.md` |
+| `ddi-idf` | `idf_c6_ddi` | DDI OTA chain (note 1) | lab DDI server (note 1) |
+| `ddi-hal` | `hal_c6_ddi` | `ddi-idf` chain on esp-hal (note 2) | as `ddi-idf`, with `hal_*` bundles |
+| `mqtts-acceptance` | `hal_c6_mqtts_acceptance`, `idf_c6_mqtts_acceptance` | `mqtts://` on both tiers (note 3) | (note 3) |
+| `mqtts-refusal` | `hal_c6_mqtts_acceptance`, `idf_c6_mqtts_acceptance` | `mqtts://` on both tiers refuses a broker cert from another CA, never connects | as `mqtts-acceptance`, with `MQTTS_PORT=8449` and `MQTTS_ACCEPT_REFUSAL=1` |
+| `ddi-tls-hal` | `hal_c6_ddi_tls` | esp-hal DDI over `https://` (note 4) | (note 4) |
+| `ddi-tls-idf` | `idf_c6_ddi_tls` | ESP-IDF DDI over `https://` (note 5) | (note 5) |
+| `ddi-tls-measure-hal` | `hal_c6_ddi_tls_measure` | esp-hal TLS heap and stack measurement, ADR 028 (note 6) | (note 6) |
+| `ddi-tls-measure-idf` | `idf_c6_ddi_tls` | ESP-IDF heap and stack marks of the release image, ADR 028 (note 7) | as `ddi-tls-idf`, see `bench/runbook/ddi-tls-measure.md` |
+
+1. DDI OTA against a lab server: forced update, `up_to_date` and chip gate (1007), cancel and reset mid-download, rollback (1004) and its sticky refusal, wrong sha256 (1002).
+   - Each row probed on the server.
+   - Prerequisites: lab DDI server (`DDI_MGMT_*`), local broker, seven bundles published with `just ddi-publish`, see header.
+2. The `ddi-idf` chain, step for step, on the esp-hal tier.
+   - Same patterns, only the example names differ.
+3. `mqtts://` on both tiers.
+   - Closed while the wall clock is unset, connects once it is set.
+   - 20 QoS 1 messages and one 256-byte message round-trip (ADR 028, D8).
+   - Prerequisites: lab CA (`just ddi-lab-ca`), `LOCAL_MQTT_TLS=1 just mosquitto up`, `MQTT_HOST`, `DDI_CA_CERT`, `DDI_WALL_CLOCK_SECS`, `MQTTS_PORT=8448`, see header.
+4. esp-hal DDI over `https://`.
+   - With the `mqtts://` nudge (E3).
+   - SNTP wall clock, update over TLS, healthy with `mqtts://` up, heap reading.
+   - Prerequisites: lab CA (`just ddi-lab-ca`), `LOCAL_MQTT_TLS=1 just mosquitto up`, `just ddi-proxy-tls valid-ip` on 8443, an update assigned, `DDI_*`, `MQTT_HOST`, `MQTTS_PORT=8448`, see header.
+5. ESP-IDF DDI over `https://`.
+   - With the `mqtts://` nudge (S1a, S3).
+   - `EspSntp` clock, update over TLS, healthy with `mqtts://` up.
+   - Prerequisites: lab CA (`just ddi-lab-ca`), `LOCAL_MQTT_TLS=1 just mosquitto up`, `just ddi-proxy-tls valid-ip` on 8443, an update assigned, `DDI_*`, `MQTT_HOST`, `MQTTS_PORT=8448`, see header.
+6. esp-hal TLS heap and stack measurement.
+   - Boot marks, idle heap with `mqtts://` up, handshake durations, heap and stack minimums through the update, the new image's idle heap.
+   - Prerequisites: as `ddi-tls-hal`, with an update assigned after the nudge is registered, see `bench/runbook/ddi-tls-measure.md`.
+7. ESP-IDF heap and stack marks of the release image.
+   - The download stack and heap minimums at the restart.
+   - The status line after the update.
+   - The `mqtts://` connect timing.
 
 The `ddi-idf` and `ddi-hal` checks of the C3 and the C6 can run at the same time because they share the lab proxy; the first run to end leaves it up for the other, and a run that died without its teardown leaves a file in `tmp/bench-ddi-proxy.users/`, so delete that directory; a proxy that was already running when the first run started is borrowed and never stopped by a run.
