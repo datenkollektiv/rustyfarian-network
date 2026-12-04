@@ -21,10 +21,12 @@ The wire contract and runtime are still duplicated per consumer.
 
 | Tier                      | Scope                                                                                        | Container               |
 |:--------------------------|:---------------------------------------------------------------------------------------------|:------------------------|
-| **A. Download hardening** | Cooperative deadline, time-limit checking at operation boundaries, `ActivationPermit` gating | juggler `ota`           |
+| **A. Download hardening** | Cooperative deadline, boundary time-limit checks, `ActivationPermit` gating | juggler `ota`           |
 | **B. Wire contract**      | JSON parsing, status serialization, reason codes                                             | juggler `ota-wire`      |
 | **C. Record store**       | NVS layout, attempt and report durability, boot-facts reader                                 | IDF tier `ota`          |
-| **D. Runtime**            | Background task loop, MQTT callback handoff, health hook, manifest fetch, rollback retries   | IDF tier + `mqtt`,`ota` |
+| **D. Runtime**            | Background task loop, MQTT callback handoff, health hook, rollback retries   | IDF tier + `mqtt`,`ota` |
+
+- Tier D also covers the manifest fetch.
 
 All sub-projects ship together in v0.6.0 after hardware validation (first consumer adoption + library runbook validation + power-loss scenarios).
 
@@ -211,15 +213,15 @@ The older clock layouts of commits `ef7818b..a14f555` (`rb_from` / `rb_conf`, re
 
 **2026-11-21 — Feature split for the DDI client, and deprecation of the MQTT OTA wire:**
 
-For the IDF tier, this amendment supersedes the container column of the tier C and D rows in the decision table in section 1.
-The IDF crate feature `ota` is `["juggler/ota", "dep:embedded-svc"]` and covers download hardening (A), flashing, the record store (C: `EspNvsKv` and `juggler::ota::persist`) and the decision core.
-It no longer enables `juggler/ota-wire`.
-The new IDF crate feature `ota-wire = ["ota", "juggler/ota-wire"]` provides the MQTT wire contract (B: `OtaCommand`, `Manifest` and `OtaStatus`).
-Together with `mqtt`, it also provides the MQTT consumer runtime (D: `ota::runtime`, `OtaRuntime` and `OtaSubmitter`), gated on `all(ota-wire, mqtt)` instead of `all(ota, mqtt)`.
-The name matches the esp-hal crate's `ota-wire` feature, per ADR 022 tier parity.
-The feature `ota-ddi = ["ota", "juggler/ota-ddi"]` (ADR 027) is the DDI runtime feature.
-A build with `ota-ddi` and `mqtt` but without `ota-wire` links neither the MQTT runtime nor the MQTT wire, and `OtaSubmitter::handle` and `submit`, the MQTT command intake, are not compiled.
-`just check-ota-ddi-no-mqtt-runtime` proves this for a `wifi,mqtt,ota-ddi` build, from the feature graph and the expanded source.
+- For the IDF tier, this amendment supersedes the container column of the tier C and D rows in the decision table in section 1.
+- The IDF crate feature `ota` is `["juggler/ota", "dep:embedded-svc"]` and covers download hardening (A), flashing, the record store (C: `EspNvsKv` and `juggler::ota::persist`) and the decision core.
+- It no longer enables `juggler/ota-wire`.
+- The new IDF crate feature `ota-wire = ["ota", "juggler/ota-wire"]` provides the MQTT wire contract (B: `OtaCommand`, `Manifest` and `OtaStatus`).
+- Together with `mqtt`, it also provides the MQTT consumer runtime (D: `ota::runtime`, `OtaRuntime` and `OtaSubmitter`), gated on `all(ota-wire, mqtt)` instead of `all(ota, mqtt)`.
+- The name matches the esp-hal crate's `ota-wire` feature, per ADR 022 tier parity.
+- The feature `ota-ddi = ["ota", "juggler/ota-ddi"]` (ADR 027) is the DDI runtime feature.
+- A build with `ota-ddi` and `mqtt` but without `ota-wire` links neither the MQTT runtime nor the MQTT wire, and `OtaSubmitter::handle` and `submit`, the MQTT command intake, are not compiled.
+- `just check-ota-ddi-no-mqtt-runtime` proves this for a `wifi,mqtt,ota-ddi` build, from the feature graph and the expanded source.
 
 In `juggler`, the record store (`ota::persist`), the DDI action-id rule, `FailReason` and `RollbackReason` move from `any(ota-wire, ota-ddi)`, and the pure health policy (`ota::health`) moves from `ota::runtime`, to the base `ota` feature.
 Their serde impls stay behind `any(ota-wire, ota-ddi)`, so base `ota` stays `no_std`, alloc-free and serde-free.
@@ -236,13 +238,13 @@ The MQTT OTA wire and runtime are removed in a later release after that deprecat
 
 **2026-11-22 — No MQTT OTA authority in a DDI release image:**
 
-A release image accepts no install, rollback or repair command over MQTT, and DDI is the only network path that installs an image (fleet DDI profile 0.4.0 §1).
-The IDF crate therefore refuses `ota-ddi` together with `ota-wire` at compile time (`compile_error!` in `src/lib.rs`).
-The bench-only feature `ota-ddi-bench-mqtt-wire = ["ota-ddi", "ota-wire"]` is the only way to build both.
-An image made solely for the bench may enable it, and it then takes MQTT OTA commands only from a topic that only the server principal may write.
-`--all-features` and the docs.rs feature list carry the opt-in, so neither breaks.
-`just check-ota-ddi-no-mqtt-runtime` also checks that the guard fires without the opt-in and that the opt-in builds.
-A device publishes nothing and takes no command under `rustyfarian/ota/#`, the fleet's nudge topics, so `juggler::ota::OtaSettings::validate` refuses an MQTT OTA command or status topic that filter matches (`ConfigError::ReservedTopic`).
+- A release image accepts no install, rollback or repair command over MQTT, and DDI is the only network path that installs an image (fleet DDI profile 0.4.0 §1).
+- The IDF crate therefore refuses `ota-ddi` together with `ota-wire` at compile time (`compile_error!` in `src/lib.rs`).
+- The bench-only feature `ota-ddi-bench-mqtt-wire = ["ota-ddi", "ota-wire"]` is the only way to build both.
+- An image made solely for the bench may enable it, and it then takes MQTT OTA commands only from a topic that only the server principal may write.
+- `--all-features` and the docs.rs feature list carry the opt-in, so neither breaks.
+- `just check-ota-ddi-no-mqtt-runtime` also checks that the guard fires without the opt-in and that the opt-in builds.
+- A device publishes nothing and takes no command under `rustyfarian/ota/#`, the fleet's nudge topics, so `juggler::ota::OtaSettings::validate` refuses an MQTT OTA command or status topic that filter matches (`ConfigError::ReservedTopic`).
 
 **2026-11-24 — MQTT OTA wire deprecated in 0.8.0, ahead of TLS:**
 

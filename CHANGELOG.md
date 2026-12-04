@@ -13,40 +13,29 @@ Wave: `2026-12`
 
 ### Added
 
-- `rustyfarian-esp-hal-network` gains the DDI (hawkBit) OTA client behind `ota-ddi` with the ESP-IDF tier's names as `async fn`, and both tiers serve `https://` over one compiled-in `TrustAnchor` (`DdiTransportConfig::with_trust_anchor`) with host name verification; a bench update over `https://` passed on C3 and C6 (ESP-IDF) and on C3, C6 and S3 (esp-hal) ([ddi-client-v1](docs/features/ddi-client-v1.md), [ADR 027](docs/adr/027-ddi-transport-scope.md)).
-- `mqtt-tls` on both tiers opens `mqtts://` with `MqttBuilder::with_trust_anchor` against the same compiled-in CA, with no `mqtt://` fallback, and the `mqtts://` nudge passed the `ddi-tls` bench checks ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
-- `rustyfarian-esp-hal-network` release images `hal_c3_ddi_tls`, `hal_c6_ddi_tls` and `hal_esp32s3_ddi_tls` combine `https://`, the `mqtts://` nudge and an SNTP example helper that sets the wall clock (`tls::set_wall_clock`) and re-syncs it hourly ([ddi-client-v1](docs/features/ddi-client-v1.md)).
-- `rustyfarian-esp-hal-network` gains the bench-only `hal_*_ddi_tls_measure` images behind the feature `bench-heap-stats`, and its TLS success lines now log the handshake durations ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- `rustyfarian-esp-hal-network` DDI (hawkBit) OTA client behind `ota-ddi`, with the ESP-IDF tier's names as `async fn` and `https://` against one compiled-in `TrustAnchor` on both tiers ([ddi-client-v1](docs/features/ddi-client-v1.md)).
+- `mqtts://` on both tiers behind `mqtt-tls` (`MqttBuilder::with_trust_anchor`), with no `mqtt://` fallback ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- esp-hal HTTPS release images `hal_{c3,c6,esp32s3}_ddi_tls` with an SNTP example helper that sets and re-syncs the wall clock ([ddi-client-v1](docs/features/ddi-client-v1.md)).
 
 ### Changed
 
-- **Breaking:** both tiers build on wave `2026-12` (`rustyfarian-ci/conventions/waves/2026-12.toml`): `esp-idf-svc 0.54`, `esp-idf-hal 0.48`, `esp-idf-sys 0.39` and `embuild 0.33.7` on ESP-IDF, `esp-hal =1.2.3` on bare metal, so a firmware must move to the same lines (`esp-idf-sys` is a `links` crate, the esp-hal stack is pinned exactly).
-- **Breaking:** an ESP-IDF v6 firmware must add `--cfg espidf_picolibc` to the rustflags of its `*-espidf` targets, because `esp-idf-sys 0.39` does not compile without it under picolibc.
-- **Breaking:** both tiers require `pennant 0.10`, `rustyfarian-esp-idf-ws2812 0.10` and `rustyfarian-esp-hal-ws2812 0.10` (`rustyfarian-ws2812 v0.10.0`, wave `2026-12`), so a driver implementing `pennant 0.7` `StatusLed` no longer satisfies the trait, `Ws2812Rmt::set_pixels_slice_masked` is gone from the esp-hal driver, the ESP-IDF `Ws2812Rmt` returns its own `Error` instead of `anyhow::Error`, and the esp-hal driver's Embassy dependencies sit behind `embassy` instead of `async`.
-- **Breaking:** `DdiTransportConfig` gains the public field `trust_anchor`, so code that builds it with a struct literal must add the field, or use `DdiTransportConfig::new` and `with_trust_anchor` instead.
-- **Breaking:** an ESP-IDF image that uses an `https://` DDI base URL must set `CONFIG_MBEDTLS_HAVE_TIME_DATE=y` in its `sdkconfig.defaults`, or the transport refuses it with `TlsUnavailable`.
-- **Breaking:** `rustyfarian-esp-hal-network` `MqttError` gains the `InvalidServerName(ServerNameError)` variant, which `MqttBuilder::build` returns with a trust anchor for a broker host that is not a TLS server name, so an exhaustive `match` needs a new arm even without `mqtt-tls`.
-- **Breaking:** `rustyfarian-esp-hal-network` moves the workspace `embassy-net` pin from `=0.8.0` to `=0.9.1`, so firmware that depends on `embassy-net` directly must move to 0.9 (`UdpSocket::send_to_with` closures return `(usize, R)`) ([ddi-client-v1](docs/features/ddi-client-v1.md)).
-- `rustyfarian-esp-hal-network` `ota-ddi` turns on `embassy-net` DNS and raises `STA_SOCKET_COUNT`, so firmware that sizes `StackResources` by hand must use the constant.
-- `rustyfarian-esp-hal-network` `ota-ddi`, `tls` and `mqtt-tls` build Mbed TLS from source through `mbedtls-rs` `=0.4.0`, so they need a clang with the target's back end (`CLANG_PATH`, `just setup clang`), CMake 3.19 or newer and `make`; `mqtt-tls` is not built for the classic ESP32 ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
-- The example OTA partition table `partitions.ota.csv` grows both OTA slots to 1.9375 MiB (`ota_1` moves to `0x210000`), so each board needs one serial flash of the new layout before its next OTA ([OTA hardware test runbook](docs/runbooks/ota-hardware-test.md)).
-- The ESP-IDF `ota-ddi` tier no longer acknowledges a cancel sent during a download, as esp-hal does, so a download that succeeds rejects the cancel as too late after the reboot ([ddi-client-v1](docs/features/ddi-client-v1.md)).
+- **Breaking:** both tiers build on wave `2026-12` (esp-idf-svc 0.54, esp-idf-hal 0.48, esp-idf-sys 0.39 with `--cfg espidf_picolibc`, esp-hal `=1.2.3`, embassy-net `=0.9.1`, pennant and the ws2812 crates 0.10), so firmware moves to the same versions.
+- **Breaking:** TLS needs setup: `DdiTransportConfig` gains `trust_anchor`, esp-hal `MqttError` gains `InvalidServerName`, ESP-IDF HTTPS needs `CONFIG_MBEDTLS_HAVE_TIME_DATE=y`, and esp-hal builds Mbed TLS with a target clang (`just setup clang`) ([ddi-client-v1](docs/features/ddi-client-v1.md)).
+- The example OTA partition table grows both slots, so each board needs one serial flash of the new layout before its next OTA ([OTA hardware test runbook](docs/runbooks/ota-hardware-test.md)).
 
 ### Removed
 
-- **Breaking:** the MQTT OTA wire and runtime deprecated in 0.8.0 are removed, with the `ota-wire` and `ota-ddi-bench-mqtt-wire` features and `juggler::ota::runtime` ([ADR 018](docs/adr/018-ota-consumer-runtime-in-library.md)).
-- **Breaking:** both tiers drop the URL pull API (`fetch_and_apply*`, on esp-hal also `with_expected_chip`, and `with_deadline` now needs `ota-ddi`), so migrate to the DDI client (`ota-ddi`), the only download path on both tiers ([ddi-client-v1](docs/features/ddi-client-v1.md)).
-- `rustyfarian-esp-hal-network` drops the TLS link probe `ota::ddi::tls_link_probe`, the `hal_*_tls_link` examples, the `tls-link` bench checks and `just link-tls-hal`, which the TLS acceptance and release images replace ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- **Breaking:** the MQTT OTA wire and runtime deprecated in 0.8.0 (`ota-wire`, `juggler::ota::runtime`) ([ADR 018](docs/adr/018-ota-consumer-runtime-in-library.md)).
+- **Breaking:** the URL pull API (`fetch_and_apply*`) on both tiers, so the DDI client is the only download path ([ddi-client-v1](docs/features/ddi-client-v1.md)).
 
 ### Fixed
 
-- `rustyfarian-esp-hal-network` and `rustyfarian-esp-idf-network` `ota-ddi` run one DDI TLS session at a time, so a poll during a download is refused and retried instead of starving the heap, which the bench caught as heap exhaustion on the esp-hal C3 and S3 and as a failed handshake on the ESP-IDF C3 with `mqtts://` up ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md), [ddi-client-v1](docs/features/ddi-client-v1.md)).
-- A download that waits for socket buffers or a TLS session counts that wait against its deadline, so an attempt the wait outlasted ends with `DownloadTimeout`, or `Cancelled` after an accepted cancel, before it connects.
-- An ESP-IDF HTTPS request that waits for another request's turn counts that wait against its own deadline, so a request queued past it fails with `Timeout` and reaches no server, while plain HTTP requests still run concurrently.
+- `ota-ddi` runs one TLS session at a time on both tiers, so a poll during a download is deferred instead of exhausting the heap ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- A DDI download or ESP-IDF HTTPS request counts its wait for a turn against its own deadline, so an expired one fails with a timeout and reaches no server.
 
 ### Security
 
-- The esp-hal SNTP example helper refuses an answer that would move a clock an earlier answer of the boot set back by more than 5 s (`juggler::sntp::check_ntp_step`, `MAX_NTP_STEP_BACK`), so a spoofed re-sync cannot make an expired certificate look valid again; the first answer of a boot is still unauthenticated above the 2024-01-01 floor ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- The esp-hal SNTP example helper refuses a re-sync that moves the clock back by more than 5 s (`juggler::sntp::check_ntp_step`); the first answer of a boot stays unauthenticated ([ADR 027](docs/adr/027-ddi-transport-scope.md)).
 
 ## [0.8.0] - 2026-11-24
 

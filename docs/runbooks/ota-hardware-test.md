@@ -31,7 +31,7 @@ It pushes real firmware updates over MQTT to a device and records one result per
 | `MQTT_USER`        | unset                     | Optional username                                                                    |
 | `MQTT_PASS`        | unset                     | Optional password                                                                    |
 | `OTA_TOPIC_PREFIX` | `rustyfarian/example/ota` | Topic prefix for commands and status                                                 |
-| `OTA_HOST`         | auto-detected             | LAN address of the test machine, never `localhost`; detected from the default route  |
+| `OTA_HOST`         | auto-detected             | Test machine LAN address, never `localhost`; detected from the default route  |
 | `OTA_PORT`         | 8000                      | HTTP port for image delivery                                                         |
 
 Terminals: 1 `just ota-serve` (image server, foreground), 2 `just ota-status` (statuses with ISO timestamps), 3 `just monitor` (reattach after resets), 4 every scenario step.
@@ -397,11 +397,22 @@ Record the library commit on which `just test-ota` passed for each.
 
 | ID | What it proves                                                                                                                                                                                                | Tests                                                                                                     |
 |:---|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|:----------------------------------------------------------------------------------------------------------|
-| H1 | A reset between `mark_valid` and the attempt clear is completed by the next boot without a second `applied`                                                                                                   | `crates/juggler/src/ota/persist/tests/crash_matrix.rs`                                                    |
-| H2 | A crash after any single NVS write of any sequence ends in a documented state, never a wedge                                                                                                                  | `crash_matrix.rs`, `counter_loss.rs`; physically, repeat P18 and P19 with different cut-off moments       |
-| H3 | `ApplyNotRecorded`: `applied` is published, offers answer `attempt_unresolved` and are retained, the reporter retries `complete_attempt` after 1, 2, 4, 8 s and then every 10 s, admission reopens on success | `report.rs` (`CompletionBackoff`), `store_ops.rs` (`retry_completion`), `health.rs`                       |
-| H4 | A failed-closed boot keeps admission closed even with a released slot                                                                                                                                         | `health.rs` `a_failed_closed_boot_stays_closed_even_with_a_released_slot`, `persist/tests/fail_closed.rs` |
-| H5 | Corrupt records are repaired by the `repair` command (`{"status":"repaired","records":<n>}`)                                                                                                                  | `persist/tests/self_heal.rs`, `worker.rs` `a_repair_clears_the_fail_closed_flags_it_caused`               |
+| H1 | A reset between `mark_valid` and the attempt clear (note 1)                                                                                                   | `crates/juggler/src/ota/persist/tests/crash_matrix.rs`                                                    |
+| H2 | A crash after any single NVS write ends in a documented state (note 2)                                                                                                                  | `crash_matrix.rs`, `counter_loss.rs` (note 2)       |
+| H3 | `ApplyNotRecorded`: `applied` is published (note 3) | `report.rs`, `store_ops.rs`, `health.rs` (note 3)                       |
+| H4 | A failed-closed boot keeps admission closed even with a released slot                                                                                                                                         | `health.rs`, `persist/tests/fail_closed.rs` (note 4) |
+| H5 | Corrupt records are repaired by the `repair` command (note 5)                                                                                                                  | `persist/tests/self_heal.rs`, `worker.rs` (note 5)               |
+
+1. The next boot completes the clear without a second `applied`.
+2. Any sequence of writes, and the outcome is never a wedge.
+   - Physically, repeat P18 and P19 with different cut-off moments.
+3. Offers answer `attempt_unresolved` and are retained.
+   - The reporter retries `complete_attempt` after 1, 2, 4, 8 s and then every 10 s.
+   - Admission reopens on success.
+   - Test items: `report.rs` (`CompletionBackoff`), `store_ops.rs` (`retry_completion`).
+4. Test `a_failed_closed_boot_stays_closed_even_with_a_released_slot` in `health.rs`.
+5. Reply: `{"status":"repaired","records":<n>}`.
+   - Test `a_repair_clears_the_fail_closed_flags_it_caused` in `worker.rs`.
 
 ## Evidence record
 
@@ -423,17 +434,22 @@ Per scenario: the library commit (`git rev-parse --short HEAD`), the consumer co
 
 | Symptom                                                                  | Cause                                                                                    | Fix                                                                                                            |
 |:-------------------------------------------------------------------------|:-----------------------------------------------------------------------------------------|:---------------------------------------------------------------------------------------------------------------|
-| `failed{manifest_fetch}` for every update                                | URLs point at `localhost` or a wrong `OTA_HOST`/`OTA_PORT`, or the server is not running | Set both in `.env`, rebuild with `just ota-image <version>`, restart `just ota-serve` with the same `OTA_PORT` |
+| `failed{manifest_fetch}` for every update                                | URLs point at `localhost` or a wrong `OTA_HOST`/`OTA_PORT`; server not running | Set both in `.env`, rebuild with `just ota-image <version>` (note 6) |
 | `just ota-serve` exits with "Address already in use"                     | Another server holds the port                                                            | Pick a free `OTA_PORT` in `.env`, rebuild the images, restart the server                                       |
-| An update runs again after every reconnect                               | The command was published retained                                                       | Clear it with `mosquitto_pub -r -n -t "$OTA_TOPIC_PREFIX/command"`; never publish with `-r`                    |
-| Every update answers `up_to_date` or `downgrade`                         | The image was built without `FIRMWARE_VERSION`, or the campaign reuses old versions      | Build with `just ota-image <version>`; increase the major version for a new campaign on the same board         |
+| An update runs again after every reconnect                               | The command was published retained                                                       | Clear it with `mosquitto_pub -r -n -t "$OTA_TOPIC_PREFIX/command"` (note 7)                    |
+| Every update answers `up_to_date` or `downgrade`                         | Image built without `FIRMWARE_VERSION`, or the campaign reuses old versions      | Build with `just ota-image <version>`; increase the major version (note 8)         |
 | `just ota-image` fails with "larger than the … OTA slot"                 | The image exceeds 1.9375 MiB                                                             | Reduce the image or change `partitions.ota.csv`                                                                |
 | An unhealthy image is never rolled back                                  | It was flashed instead of pushed, so it was never pending verification                   | Push it with `just ota-push <version>`                                                                          |
-| Every later image is unhealthy or rolls back early                       | `OTA_DEMO_UNHEALTHY` or `OTA_FAILURE_DEADLINE_SECS` is still exported in the environment | Unset both and rebuild                                                                                         |
+| Every later image is unhealthy or rolls back early                       | `OTA_DEMO_UNHEALTHY` or `OTA_FAILURE_DEADLINE_SECS` still exported (note 9) | Unset both and rebuild                                                                                         |
 | Startup error naming `OTA_DEMO_UNHEALTHY` or `OTA_FAILURE_DEADLINE_SECS` | Value other than `1`, or a deadline not above the 30 s dwell                             | Fix the value and rebuild                                                                                      |
 | Offers answer `report_pending`                                           | A `rolled_back` report is waiting for the broker                                         | Restore the broker connection; the report is retried every 10 s                                                |
 | Offers answer `attempt_unresolved`                                       | An attempt record is still open (e.g. after `ApplyNotRecorded`)                          | Wait for the background clean-up or reset the board; a reflash does not clear it                               |
 | Every boot is failed closed, nothing is admitted                         | Corrupt OTA records in NVS                                                               | `just ota-repair` until it answers `repair_not_needed`                                                         |
+
+6. Restart `just ota-serve` with the same `OTA_PORT`.
+7. Never publish with `-r`.
+8. For a new campaign on the same board.
+9. Still exported in the environment.
 
 ## For consumers
 

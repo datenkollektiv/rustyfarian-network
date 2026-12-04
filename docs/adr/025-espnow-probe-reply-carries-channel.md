@@ -40,8 +40,10 @@ Two system tags from the `0xF0..=0xFF` range of ADR 010, defined as `ProbeFrame`
 
 | Frame | Bytes | Direction | Meaning |
 |:------|:------|:----------|:--------|
-| Probe | `[0xF3, seq, tx_channel]` | peer to coordinator, unicast | `seq` is a per-scan sequence number, `tx_channel` the channel the probe was sent on |
-| Reply | `[0xF4, seq, tx_channel, home_channel]` | coordinator to peer, unicast | `seq` and `tx_channel` echo the probe, `home_channel` is the coordinator's current primary channel (`EspNowLink::current_channel()`) |
+| Probe | `[0xF3, seq, tx_channel]` | peer to coordinator, unicast | `seq` is a per-scan sequence number, `tx_channel` the probe's send channel |
+| Reply | `[0xF4, seq, tx_channel, home_channel]` | coordinator to peer, unicast | Echoes `seq` and `tx_channel`; `home_channel` is the current primary channel |
+
+- `home_channel` is the coordinator's current primary channel (`EspNowLink::current_channel()`).
 
 A reply is matched against the pending probe by `seq` and `tx_channel`; a stale or foreign reply, or a `home_channel` outside `1..=14`, is ignored.
 The reply carries no RSSI, because the ESP-IDF receive callback of `esp-idf-svc 0.53` exposes none.

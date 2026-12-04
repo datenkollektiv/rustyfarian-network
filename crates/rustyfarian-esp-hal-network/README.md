@@ -17,12 +17,15 @@ Domain and chip features are **independently opt-in**; `default = []` means you 
 |:---------------|:----------------------------------------------------------|:-------------------|:------------------------------------------------------|
 | `wifi`         | Async Wi-Fi STA/AP via `esp-radio 1.0.0-beta.1`           | Yes                | Implies `embassy`; auto-enables it.                   |
 | `mqtt`         | Async MQTT 5 client via `minimq 0.13.5` (ADR 019)         | Yes                | Implies `wifi` + `embassy`; IPv4 broker literal.      |
-| `mqtt-tls`     | `mqtts://` verified against one compiled-in CA            | Yes                | Implies `mqtt` + `tls`; esp-clang like `ota-ddi`; `esp32c3`, `esp32c6`, `esp32s3` only; see [HTTPS and `mqtts://`](#https-and-mqtts). |
+| `mqtt-tls`     | `mqtts://` verified against one compiled-in CA            | Yes                | Implies `mqtt` + `tls`; `esp32c3`, `esp32c6`, `esp32s3` only. |
 | `espnow`       | ESP-NOW driver `EspHalEspNow` (ADR 020)                   | Yes                | Implies `wifi` + `embassy`; `esp32c3`/`esp32c6` only. |
 | `lora`         | Synchronous LoRa radio stub (hardware driver in progress) | No                 | Non-async; blocking radio via embedded-hal.           |
 | `ota`          | OTA boot-slot control (mark valid, roll back)             | Yes                | Downloads need `ota-ddi`.                             |
-| `ota-ddi`      | DDI (hawkBit DDI v1) OTA client (ADR 027)                 | Yes                | Build tools below; `https://` over Mbed TLS (ADR 028), `http://` needs `ota-ddi-insecure-http`. |
+| `ota-ddi`      | DDI (hawkBit DDI v1) OTA client (ADR 027)                 | Yes                | Build tools below; `https://` over Mbed TLS (ADR 028). |
 | `provisioning` | Async SoftAP captive-portal provisioning                  | Yes                | Requires `wifi` + `embassy`; NVS storage (RISC-V).    |
+
+- `mqtt-tls` needs esp-clang, like `ota-ddi`; see [HTTPS and `mqtts://`](#https-and-mqtts).
+- `ota-ddi`: `http://` needs `ota-ddi-insecure-http`.
 
 ### Dependency pins and MSRV
 
@@ -316,22 +319,40 @@ Design detail: [Wi-Fi suspend, resume and deep sleep](https://github.com/datenko
 | Inbound messages       | `on_message` callback and/or the `receive()` queue                                     | `receive()` channel; no callback                                 |
 | Inbound retain and QoS | Not reported (retain is always false, QoS always `AtMostOnce`)                         | Reported                                                         |
 | MQTT lifecycle hooks   | `on_connect` and `on_disconnect` callbacks                                             | None; watch `state()` and `connect_count()`                      |
-| MQTT message limits    | Inbound payload up to `MAX_INBOUND_PAYLOAD_LEN` (16 KiB), `INBOUND_QUEUE_DEPTH` 8, no topic cap | Topic `MAX_TOPIC_LEN` (64 B), payload `MAX_PAYLOAD_LEN` (256 B), `INBOUND_QUEUE_DEPTH` 4 |
-| MQTT sync publish      | `enqueue` does not wait for queue room, drops the oldest held message when the queue is full, and can block on esp-mqtt's lock during a reconnect | None; `try_publish` refuses with `WouldBlock`                    |
+| MQTT message limits    | Payload up to `MAX_INBOUND_PAYLOAD_LEN` (16 KiB) | Topic `MAX_TOPIC_LEN` (64 B), payload `MAX_PAYLOAD_LEN` (256 B) |
+| MQTT sync publish      | `enqueue` does not wait for queue room | None; `try_publish` refuses with `WouldBlock`                    |
 | Acknowledged publish   | `publish_acked` blocks until the broker's PUBACK (QoS 1)                               | None; `publish` returning `Ok` means queued                      |
-| MQTT setup             | `build(&wifi)` returns the handle; `build_and_wait` blocks with a status LED           | `build(stack)` once per boot returns the handle and an `MqttRunner` for a firmware task; `'static` config and topics; the handle is `Copy` |
+| MQTT setup             | `build(&wifi)` returns the handle; `build_and_wait` blocks with a status LED           | `build(stack)` once per boot returns the handle and an `MqttRunner` |
 | MQTT stop              | The client stops when the last `MqttHandle` clone drops                                | Never; `MqttRunner::run` does not return                         |
 | Executor               | std threads; `block_on` for the async app                                              | `esp-rtos` plus the embassy executor                             |
-| Suspend call           | Blocking; the radio is stopped when it returns, so `wait_suspended()` is ready at once | Non-blocking signal; `wait_suspended()` completes once suspended |
-| ESP-NOW sender         | Worker thread `espnow-tx` (6 KiB stack), started by the constructors, joined on drop    | `run_sender()` in a firmware task; without it async sends and scans fail with `NoSenderRunner` |
-| ESP-NOW sync send      | `send_and_wait(mac, data, timeout_ms)` queues behind async sends; `send` gives up after `SEND_QUEUE_DEADLINE` (1 s) | `send_and_wait(mac, data)`, no timeout; bypasses the queue and returns `Busy` while a send is in flight |
+| Suspend call           | Blocking; radio stopped on return, `wait_suspended()` ready at once | Non-blocking signal; `wait_suspended()` completes once suspended |
+| ESP-NOW sender         | Worker thread `espnow-tx` (6 KiB stack)    | `run_sender()` in a firmware task |
+| ESP-NOW sync send      | `send_and_wait(mac, data, timeout_ms)` queues behind async sends | `send_and_wait(mac, data)`, no timeout |
 | ESP-NOW blocking scan  | `scan_for_peer_blocking`, `init_with_radio_scanning`                                   | Async `scan_for_peer` only                                       |
-| ESP-NOW receive queue  | 32 frames by default (`init_with_capacity` sets it); a frame at a full queue is dropped and counted in a warning | 10 frames, fixed by `esp-radio`; drops the oldest |
-| ESP-NOW `try_recv`     | Draws from the same queue as `receive`; a frame taken there is not seen by `receive`   | Returns `None`                                                   |
+| ESP-NOW receive queue  | 32 frames by default (`init_with_capacity` sets it) | 10 frames, fixed by `esp-radio`; drops the oldest |
+| ESP-NOW `try_recv`     | Draws from the same queue as `receive`   | Returns `None`                                                   |
 | ESP-NOW stop           | `shutdown()` or drop                                                                   | `shutdown()` only; no `Drop`, because futures borrow the handle  |
-| DDI setup              | `DdiRuntime::start(records)` returns the handle and runs worker threads; records in NVS | `start(records, stack)` returns the handle and a `DdiRunner` for a firmware task; records in the `nvs` data partition |
-| DDI nudge              | `MqttBuilder::on_message` hands each topic to `DdiNudge::on_message`                   | The app subscribes `nudge.topic()` and feeds `on_message` from its `receive()` loop |
-| DDI gaps               | None of these                                                                          | No wall clock (feedback has no timestamps, `Retry-After` dates are ignored), no IPv6 server, `stack_high_water()` always `None` |
+| DDI setup              | `DdiRuntime::start(records)` returns the handle | `start(records, stack)` returns the handle and a `DdiRunner` |
+| DDI nudge              | `MqttBuilder::on_message` hands each topic to `DdiNudge::on_message`                   | App subscribes `nudge.topic()`; feeds `on_message` from its `receive()` loop |
+| DDI gaps               | None of these                                                                          | No wall clock, no IPv6 server, `stack_high_water()` always `None` |
+
+- MQTT message limits: IDF `INBOUND_QUEUE_DEPTH` is 8, and there is no topic cap.
+- MQTT message limits: HAL `INBOUND_QUEUE_DEPTH` is 4.
+- MQTT sync publish: IDF `enqueue` drops the oldest held message when the queue is full.
+- MQTT sync publish: IDF `enqueue` can block on esp-mqtt's lock during a reconnect.
+- MQTT setup: HAL `MqttRunner` is for a firmware task.
+- MQTT setup: HAL config and topics are `'static`.
+- MQTT setup: HAL handle is `Copy`.
+- ESP-NOW sender: IDF starts the `espnow-tx` worker from the constructors and joins it on drop.
+- ESP-NOW sender: without `run_sender()`, async sends and scans fail with `NoSenderRunner`.
+- ESP-NOW sync send: IDF `send` gives up after `SEND_QUEUE_DEADLINE` (1 s).
+- ESP-NOW sync send: HAL `send_and_wait` bypasses the queue and returns `Busy` while a send is in flight.
+- ESP-NOW receive queue: IDF drops a frame that arrives at a full queue and counts it in a warning.
+- ESP-NOW `try_recv`: on IDF, a frame taken there is not seen by `receive`.
+- DDI setup: IDF runs worker threads, and its records are in NVS.
+- DDI setup: HAL `DdiRunner` is for a firmware task.
+- DDI setup: HAL records are in the `nvs` data partition.
+- DDI gaps: without a wall clock, HAL feedback has no timestamps, and `Retry-After` dates are ignored.
 
 ## Integration with juggler
 

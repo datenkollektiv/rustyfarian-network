@@ -24,13 +24,13 @@ The idf tier's `scan_for_peer` (ADR 009, with the confirmation gating of the roa
 ## Decision
 
 1. **Same contract.**
-   `rustyfarian_esp_hal_network::espnow::EspHalEspNow` (feature `espnow`, chips `esp32c3` and `esp32c6`) implements the sync `juggler::espnow::EspNowDriver` with `&self`, backed by `critical_section::Mutex<RefCell<..>>` cells.
-   The sender cell is leased for the duration of a sync send and returned afterwards, so no critical section spans the TX wait and a concurrent sync send receives `Busy`.
-   Async sends and scan probes never touch the cell: they queue their frame for `EspHalEspNow::run_sender`, a runner that is spawned once in a task that is never cancelled, polls every send to completion and never drops a `SendFuture`.
-   Only one runner runs per handle; a second concurrent runner logs an error and idles.
-   Async callers serialize on an async mutex and wait for their own completion, so they receive `NoSenderRunner` when no runner is active, not `Busy`.
-   The async helpers serve embassy tasks: `send_acked` (a method of the shared `juggler::espnow::EspNowLink` trait, taking a `Duration` timeout), `receive` and `scan_for_peer(&mac, &config)`; a timeout is an absolute `embassy_time` deadline that bounds queueing and the start of transmission.
-   The runner drops a request whose deadline passed before its transmission started, unsent; a transmission that has already started is waited out, and the caller returns its real result even when that is later than the deadline.
+   - `rustyfarian_esp_hal_network::espnow::EspHalEspNow` (feature `espnow`, chips `esp32c3` and `esp32c6`) implements the sync `juggler::espnow::EspNowDriver` with `&self`, backed by `critical_section::Mutex<RefCell<..>>` cells.
+   - The sender cell is leased for the duration of a sync send and returned afterwards, so no critical section spans the TX wait and a concurrent sync send receives `Busy`.
+   - Async sends and scan probes never touch the cell: they queue their frame for `EspHalEspNow::run_sender`, a runner that is spawned once in a task that is never cancelled, polls every send to completion and never drops a `SendFuture`.
+   - Only one runner runs per handle; a second concurrent runner logs an error and idles.
+   - Async callers serialize on an async mutex and wait for their own completion, so they receive `NoSenderRunner` when no runner is active, not `Busy`.
+   - The async helpers serve embassy tasks: `send_acked` (a method of the shared `juggler::espnow::EspNowLink` trait, taking a `Duration` timeout), `receive` and `scan_for_peer(&mac, &config)`; a timeout is an absolute `embassy_time` deadline that bounds queueing and the start of transmission.
+   - The runner drops a request whose deadline passed before its transmission started, unsent; a transmission that has already started is waited out, and the caller returns its real result even when that is later than the deadline.
 2. **Two constructors.** Caller-managed (the controller of a joined station, brain) and owned radio (unassociated station, no SSID, no `embassy-net`; matrix and nunchuk).
    Both need `esp_rtos::start` and a heap; neither needs an embassy executor for the sync API.
 3. **One scan algorithm.** `juggler::espnow::ScanMachine` is a pure, clock-injected state machine (`ScanInput` in, `ScanAction` out) that reproduces `EspIdfEspNow::scan_for_peer` exactly.

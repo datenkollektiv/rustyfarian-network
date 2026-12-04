@@ -32,7 +32,8 @@ A generic client that carried these would contradict the README and open a path 
 
 - There is one credential-bound DDI transport per tier.
 - The ESP-IDF transport ships in this round.
-- The esp-hal transport follows in a later round, and its gaps are listed in the Scope table of the feature doc: no TLS stack, IPv4 literals only on the OTA path, a 256 B request buffer, no OTA runtime and none of the `ota::ddi` runtime types of this round (`DdiNudge` included). 2026-11-24: the esp-hal DDI client is implemented, and the URL pull API is removed on both tiers (`EspHalOtaManager::fetch_and_apply*` and `OtaSession::fetch_and_apply*`), so the gaps listed here for the pull path no longer apply.
+- The esp-hal transport follows in a later round, and its gaps are listed in the Scope table of the feature doc: no TLS stack, IPv4 literals only on the OTA path, a 256 B request buffer, no OTA runtime and none of the `ota::ddi` runtime types of this round (`DdiNudge` included).
+- 2026-11-24: the esp-hal DDI client is implemented, and the URL pull API is removed on both tiers (`EspHalOtaManager::fetch_and_apply*` and `OtaSession::fetch_and_apply*`), so the gaps listed here for the pull path no longer apply.
 - No generic or exported HTTP client is added.
 - The transport is DDI-only: no public method takes a URL string, headers or a method, and the requests it can make are fixed.
 - The sans-IO DDI machine lives in `juggler::ota::ddi` (ADR 023 rung 3), next to the codec in `juggler::ota::ddi::wire`.

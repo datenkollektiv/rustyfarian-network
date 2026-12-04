@@ -33,14 +33,14 @@ Wi-Fi, MQTT, LoRa, ESP-NOW, and OTA support libraries for ESP32 projects.
 - Minimal friction: a few lines of `Cargo.toml` and no surprises
 
 **Out of scope:** General-purpose application-layer clients (HTTP, CoAP, WebSocket) and BLE provisioning flows.
-The DDI OTA client (`ota-ddi`, both tiers) carries a credential-bound transport that speaks only the DDI endpoints of one configured server ([ADR 027](docs/adr/027-ddi-transport-scope.md)).
-It is not published as a reusable HTTP API.
-HTTPS with one compiled-in trust anchor is its default transport: the ESP-IDF tier serves it, and the esp-hal tier refuses `https://` until its TLS stack lands ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
-Plain `http://` exists only behind the `ota-ddi-insecure-http` lab feature.
-SoftAP captive-portal provisioning ships with two `SchemaProfile`s — `LorawanFieldDevice` and `WifiMqttDevice`.
-They are specified under [ADR 013](docs/adr/013-softap-provisioning-acceptance.md) (acceptance, 2026-06-11)
-and [ADR 014](docs/adr/014-wifi-mqtt-provisioning-profile.md) (Wi-Fi + MQTT generalisation, 2026-06-12).
-The captive-portal HTTP server follows the same internal-transport pattern as the OTA client.
+
+- The DDI OTA client (`ota-ddi`, both tiers) carries a credential-bound transport that speaks only the DDI endpoints of one configured server ([ADR 027](docs/adr/027-ddi-transport-scope.md)).
+- The DDI OTA client is not published as a reusable HTTP API.
+- HTTPS with one compiled-in trust anchor is its default transport: both tiers serve it, the esp-hal tier over Mbed TLS ([ADR 028](docs/adr/028-esp-hal-ddi-tls-stack.md)).
+- Plain `http://` exists only behind the `ota-ddi-insecure-http` lab feature.
+- SoftAP captive-portal provisioning ships with two `SchemaProfile`s — `LorawanFieldDevice` and `WifiMqttDevice`.
+- The two `SchemaProfile`s are specified under [ADR 013](docs/adr/013-softap-provisioning-acceptance.md) (acceptance, 2026-06-11) and [ADR 014](docs/adr/014-wifi-mqtt-provisioning-profile.md) (Wi-Fi + MQTT generalisation, 2026-06-12).
+- The captive-portal HTTP server follows the same internal-transport pattern as the OTA client.
 
 *Full vision, success signals, and open questions: [VISION.md](./VISION.md)*
 
@@ -82,7 +82,7 @@ Dotted edge: a natural fit, not adopted yet.
 |:---------------------------------------------------------------------------------|:--------------------------------------------------------|
 | [rustyfarian-ws2812](https://github.com/datenkollektiv/rustyfarian-ws2812)       | WS2812 / NeoPixel LED effects and drivers               |
 | **rustyfarian-network** (this repo)                                              | Wi-Fi, MQTT, LoRa, ESP-NOW, OTA                         |
-| [rustyfarian-peripherals](https://github.com/datenkollektiv/rustyfarian-peripherals) | Pins, debounce, encoders, buttons, tones            |
+| [rustyfarian-peripherals][repo-peripherals] | Pins, debounce, encoders, buttons, tones            |
 | [rustyfarian-power](https://github.com/datenkollektiv/rustyfarian-power)         | Battery monitoring, deep sleep, power rail gating       |
 | [rustyfarian-rgb-clock](https://github.com/datenkollektiv/rustyfarian-rgb-clock) | Reference application tying the libraries together      |
 
@@ -108,6 +108,7 @@ Dotted edge: a natural fit, not adopted yet.
 [cl-hal]: https://crates.io/crates/rustyfarian-esp-hal-network
 [dr-hal]: https://img.shields.io/docsrs/rustyfarian-esp-hal-network
 [dl-hal]: https://docs.rs/rustyfarian-esp-hal-network
+[repo-peripherals]: https://github.com/datenkollektiv/rustyfarian-peripherals
 
 The following diagram shows the dependency hierarchy across tiers and which domains each provides:
 

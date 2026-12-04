@@ -31,9 +31,11 @@ Collapse the 16 crates into three:
 
 | New crate                      | Replaces                                                                                             | Mode                  | Domain features                                                                |
 |:-------------------------------|:-----------------------------------------------------------------------------------------------------|:----------------------|:-------------------------------------------------------------------------------|
-| `juggler`                      | `rustyfarian-network-pure`, `wifi-pure`, `lora-pure`, `espnow-pure`, `ota-pure`, `provisioning-pure` | `no_std` + `std` opt  | `wifi`, `mqtt`, `lora`, `espnow`, `ota`, `provisioning`, `mock`, `std`         |
+| `juggler`                      | Six `*-pure` crates, listed below | `no_std` + `std` opt  | `wifi`, `mqtt`, `lora`, `espnow`, `ota`, `provisioning`, `mock`, `std`         |
 | `rustyfarian-esp-idf-network`  | `rustyfarian-esp-idf-{wifi,mqtt,lora,espnow,ota,provisioning}`                                       | `std`                 | same domains; heavy deps gated optional                                        |
 | `rustyfarian-esp-hal-network`  | `rustyfarian-esp-hal-{wifi,lora,ota,provisioning}`                                                   | `no_std`              | domains × chip features (`esp32`, `esp32c3`, `esp32c6`, `esp32s3`) + `embassy` |
+
+- `juggler` replaces `rustyfarian-network-pure`, `wifi-pure`, `lora-pure`, `espnow-pure`, `ota-pure`, and `provisioning-pure`.
 
 Each crate is published to crates.io under the `datenkollektiv` (organizational) account and uses feature-gating to allow consumers to select only the domains they use.
 

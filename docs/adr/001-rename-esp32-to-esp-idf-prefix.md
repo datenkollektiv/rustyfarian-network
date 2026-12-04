@@ -44,11 +44,13 @@ Rename both crates using the `rustyfarian-esp-idf-*` convention, dropping the `-
 
 | Factor                     | Analysis                                                                                                     |
 |:---------------------------|:-------------------------------------------------------------------------------------------------------------|
-| **Clear ownership**        | The `rustyfarian-` prefix signals this is a community/project crate, not an official esp-rs one              |
+| **Clear ownership**        | `rustyfarian-` marks a community/project crate, not an official esp-rs one              |
 | **Accuracy**               | The `esp-idf` infix correctly identifies the framework dependency                                            |
-| **Chip compatibility**     | No chip-specific prefix — ESP-IDF supports ESP32, ESP32-C3, ESP32-C6, ESP32-S2, ESP32-S3 and future variants |
+| **Chip compatibility**     | No chip-specific prefix; the framework covers many chips (see below) |
 | **Cross-repo consistency** | Aligns with `rustyfarian-ws2812` which uses `rustyfarian-esp-idf-ws2812`                                     |
 | **Ecosystem respect**      | Avoids squatting on the `esp-idf-*` namespace used by official esp-rs crates                                 |
+
+- ESP-IDF supports ESP32, ESP32-C3, ESP32-C6, ESP32-S2, ESP32-S3 and future variants.
 
 ### Arguments against
 

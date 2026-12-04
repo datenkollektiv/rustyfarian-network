@@ -31,10 +31,12 @@ Disconnect reason 15 (`4WAY_HANDSHAKE_TIMEOUT`) on two access points of the same
 | Where | Behaviour | Evidence |
 |:--|:--|:--|
 | `WiFiManager::new` (`connect_with_led`) | Connects blocking inside the constructor and returns `Err` after the timeout | `crates/rustyfarian-esp-idf-network/src/wifi/mod.rs` ~332-365 |
-| Disconnect reasons | Mapped and logged only when non-blocking; a blocking caller gets a bare timeout | `wifi/mod.rs` ~264-275 (`wifi_disconnect_reason_name`, since replaced by `juggler::wifi::DisconnectReason`) |
+| Disconnect reasons | Mapped and logged only when non-blocking; a blocking caller gets a bare timeout | `wifi/mod.rs` ~264-275 (`wifi_disconnect_reason_name`, replaced) |
 | `WifiMqttBoot::load` | Returns `Ready` for any stored config; nothing records that it never connected | `provisioning/boot.rs` ~113 |
 | `ProvisioningStore::erase_all` | Exists, but no boot path uses it on failure | `provisioning/store.rs` ~476 |
 | Consumer | Propagates the error with `?`, `app_main` returns | rgb-clock `src/main.rs` ~148-154 |
+
+- `wifi_disconnect_reason_name` has since been replaced by `juggler::wifi::DisconnectReason`.
 
 </details>
 
@@ -48,7 +50,7 @@ The trigger holds BOOT (GPIO9) for 3 s, sampled after boot, then erases `rf_prov
 A boot-level fallback in `rustyfarian-esp-idf-network::provisioning`, opt-in through `BootConfig` (or a new policy struct), so the `WifiMqttDevice` profile gets it with one setting.
 Since commit `9604a9d` (2026-10-27), `WifiMqttBoot::load` hands out juggler's `ProvisioningConfig`.
 
-1. **Classify each failed connect** as credential failure (`4WAY_HANDSHAKE_TIMEOUT`, `HANDSHAKE_TIMEOUT`, `AUTH_FAIL`, `MIC_FAILURE`, repeated `AUTH_EXPIRE`), network absent (`NO_AP_FOUND`: SSID renamed, or router off), or transient (everything else, e.g. beacon timeout, association leave, DHCP timeout), using a pure host-testable classifier in `juggler::wifi` that maps the `DisconnectReason` kinds of the [disconnect-reason vocabulary feature](./disconnect-reason-vocabulary-v1.md).
+1. **Classify each failed connect** as credential failure (`4WAY_HANDSHAKE_TIMEOUT`, `HANDSHAKE_TIMEOUT`, `AUTH_FAIL`, `MIC_FAILURE`, repeated `AUTH_EXPIRE`), network absent (`NO_AP_FOUND`: SSID renamed, or router off), or transient (everything else, e.g. beacon timeout, association leave, DHCP timeout), using a pure host-testable classifier in `juggler::wifi` that maps the `DisconnectReason` kinds of the [disconnect-reason vocabulary feature](./archive/disconnect-reason-vocabulary-v1.md).
    The second consumer needs the same three classes.
 2. **Keep two counters** in NVS, one per class: credential failures open the portal at 5 consecutive failed boots (configurable), and network-absent boots use their own higher threshold (20 proposed; 0 means never).
    Counting never erases, and the counts survive power cycles.
@@ -88,15 +90,26 @@ Source: spookhouse's reply of 2026-10-28.
 | Counts clear on join, commit, and portal open | A timed-out portal retries afresh instead of reopening at once | Keep the count across a portal timeout |
 | Counts live in library-owned reserved keys in `rf_prov` | A consumer `erase_all` clears them with the record | A separate library NVS namespace |
 | Re-entry trigger: pre-load hook returning an outcome | One entry point and outcome set; the library never erases | Library erases on a `FactoryReset` answer |
-| Non-blocking connect for the `WifiMqttDevice` bundle from `load_with_fallback` | The classifier needs each attempt's reason; the blocking path ends in a bare timeout | Blocking connect with the last reason carried in the timeout error |
-| Classifier builds on `juggler::wifi::DisconnectReason` | The vocabulary lands first and replaces `wifi_disconnect_reason_name(u16)` for both tiers | Classify raw `u16` reason codes |
-| `wait_for_join(&wifi, window)` reads the reasons the link worker recorded; no new `WiFiManager` API | Keeps the load modem-free and adds no tier-parity surface on `WiFiManager` | Explicit `record_join_failure` / `record_join_success` methods, which would expose reasons on the public API |
-| The fallback portal opens on the boot after the threshold, not in the failing boot | The station holds the modem in the failing boot, so the portal runs after a restart | Opening the portal in the failing boot |
-| A consumer that stays up after `NotJoined` calls `wait_for_join` again until it returns `Joined`; only that call clears the counters after a late join | No NVS write on the event-loop task, and no new `WiFiManager` API | A clear hook in the link worker's `DhcpIpAssigned` handler |
-| The network-absent threshold counts boots, so the consumer's restart cadence decides whether a router off overnight opens the AP | A restart after every 30 s window reaches 20 in about 10 min; `idf_c3_provision_mqtt` stays up longer per network-absent boot (about 14 h to 20) | A time-based network-absent threshold |
-| A repeated `AUTH_EXPIRE` counts as credential evidence from its second occurrence in one boot (`AUTH_EXPIRE_REPEAT` = 2) | A single `AUTH_EXPIRE` stays transient; a repeat within one boot is the credential signal | Every `AUTH_EXPIRE` counts as credentials |
-| The fallback commit replaces only the Wi-Fi pair through a journal (backups, `wifi_pending` marker, commit by removing the marker) | A failed write at any step keeps the old record readable, and a retry keeps the first attempt's backups | Roll back by re-saving the old record on error: a restore write can fail under the same persistent NVS fault, so the replacement is not atomic |
-| A transient window leaves the boot uncounted, and a network-absent count moves to credentials when a later window of the same boot shows credential failures | Credential evidence in a later `wait_for_join` window still counts, and a boot still counts at most once | First expired window is final: a transient first window used up the boot's count, so later credential failures never counted |
+| Non-blocking connect for the `WifiMqttDevice` bundle from `load_with_fallback` | The classifier needs each attempt's reason; blocking ends in a bare timeout | Blocking connect with the last reason carried in the timeout error |
+| Classifier builds on `juggler::wifi::DisconnectReason` | Vocabulary first; replaces `wifi_disconnect_reason_name(u16)` on both tiers | Classify raw `u16` reason codes |
+| `wait_for_join(&wifi, window)` reads reasons the link worker recorded | Keeps the load modem-free and adds no tier-parity surface on `WiFiManager` | Explicit `record_join_failure` / `record_join_success` (reasons on public API) |
+| Fallback portal opens on the boot after the threshold, not in the failing boot | The station holds the modem in the failing boot | Opening the portal in the failing boot |
+| A consumer that stays up after `NotJoined` calls `wait_for_join` again | No NVS write on the event-loop task, and no new `WiFiManager` API | A clear hook in the link worker's `DhcpIpAssigned` handler |
+| The network-absent threshold counts boots, not time | A restart after every 30 s window reaches 20 in about 10 min | A time-based network-absent threshold |
+| A second `AUTH_EXPIRE` in one boot counts (`AUTH_EXPIRE_REPEAT` = 2) | One `AUTH_EXPIRE` is transient; a repeat in one boot is credential evidence | Every `AUTH_EXPIRE` counts as credentials |
+| The fallback commit replaces only the Wi-Fi pair through a journal | A failed write at any step keeps the old record readable | Roll back by re-saving the old record on error |
+| A transient window leaves the boot uncounted | Later credential evidence still counts; a boot counts at most once | First expired window is final; it used up the boot's count |
+
+- The consumer's restart cadence decides whether a router off overnight opens the AP.
+- `idf_c3_provision_mqtt` stays up longer per network-absent boot (about 14 h to 20).
+- No new `WiFiManager` API is added.
+- The portal therefore runs after a restart, because the station holds the modem in the failing boot.
+- It calls `wait_for_join` again until it returns `Joined`; only that call clears the counters after a late join.
+- The journal uses backups, a `wifi_pending` marker, and a commit by removing the marker.
+- A retry keeps the first attempt's backups.
+- A restore write can fail under the same persistent NVS fault, so the replacement is not atomic.
+- A later `wait_for_join` window of the same boot that shows credential failures moves a network-absent count to credentials.
+- A transient first window used the boot's count, so later credential failures never counted.
 
 ## Constraints
 
