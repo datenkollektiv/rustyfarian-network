@@ -858,6 +858,88 @@ fn foreign_data_is_reported_and_erased_by_the_first_commit() {
     assert_eq!(flash.overwrites(), 0);
 }
 
+/// Bug 024: a log in sector 0 with foreign data (an ESP-IDF NVS page) in every other sector.
+fn log_then_foreign_sectors(sectors: usize) -> MockNor {
+    let flash = MockNor::new(sectors);
+    let mut kv = open(&flash);
+    kv.set_u32("att_ctr", 1).expect("set");
+    kv.set_u32("att_ctr", 2).expect("set");
+    flash.fill(SECTOR, sectors * SECTOR, 0x00);
+    flash
+}
+
+#[test]
+fn foreign_sectors_behind_the_log_raise_the_finding_on_one_boot_only() {
+    let flash = log_then_foreign_sectors(6);
+    let mut boots = 0;
+    loop {
+        let mut kv = open(&flash);
+        if !kv.newer_record_lost() {
+            break;
+        }
+        boots += 1;
+        assert!(boots < 10, "the finding never clears");
+        // A boot's first commit, then the delivery of the 1005 acknowledges the finding.
+        kv.set_u32("att_ctr", 10 + boots).expect("set");
+        kv.acknowledge_record_loss().expect("acknowledge");
+    }
+    assert_eq!(boots, 1, "boots that reported the loss");
+    assert_eq!(open(&flash).get_u32("att_ctr"), Ok(Some(11)));
+    assert_eq!(flash.overwrites(), 0);
+}
+
+#[test]
+fn a_log_rotating_into_foreign_sectors_raises_no_finding() {
+    let flash = log_then_foreign_sectors(6);
+    // The sector the log rotates into next is erased, so this boot finds nothing lost.
+    flash.fill(SECTOR, 2 * SECTOR, 0xFF);
+    let mut kv = open(&flash);
+    assert!(!kv.newer_record_lost());
+    // An update's commits rotate the log through the next sectors before the reboot.
+    flash.reset_counters();
+    let mut value = 2;
+    while flash.erases() < 3 {
+        value += 1;
+        kv.set_u32("att_ctr", value).expect("set");
+    }
+    let kv = open(&flash);
+    assert_eq!(kv.get_u32("att_ctr"), Ok(Some(value)));
+    assert!(!kv.newer_record_lost(), "foreign data is no lost record");
+    assert_eq!(flash.overwrites(), 0);
+}
+
+#[test]
+fn a_power_cut_while_stale_sectors_are_erased_keeps_the_old_or_the_new_state() {
+    let mut cut = 1;
+    loop {
+        let flash = log_then_foreign_sectors(6);
+        flash.fill(SECTOR, 2 * SECTOR, 0xFF);
+        let mut kv = open(&flash);
+        flash.reset_counters();
+        flash.cut_at(cut);
+        let landed = kv.set_u32("att_ctr", 3).is_ok();
+        let finished = flash.steps() < cut;
+        flash.revive();
+        let reopened = open(&flash);
+        let value = reopened.get_u32("att_ctr");
+        assert!(
+            value == Ok(Some(2)) || value == Ok(Some(3)),
+            "cut at step {cut}: {value:?}"
+        );
+        // A cut in the snapshot's first word may read as a lost record (`newer_record_lost`); once it landed, a cut in the stale erase must not.
+        if value == Ok(Some(3)) {
+            assert!(!reopened.newer_record_lost(), "cut at step {cut}");
+        }
+        assert_eq!(flash.overwrites(), 0, "cut at step {cut}");
+        if finished {
+            assert!(landed);
+            assert_eq!(value, Ok(Some(3)));
+            break;
+        }
+        cut += 1;
+    }
+}
+
 #[test]
 fn a_failed_write_keeps_the_state_and_the_next_commit_lands() {
     let (flash, _) = two_snapshots();

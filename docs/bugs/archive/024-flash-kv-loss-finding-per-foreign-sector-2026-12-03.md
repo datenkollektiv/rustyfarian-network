@@ -2,8 +2,8 @@
 id: 024
 title: esp-hal record store reports a lost record once per foreign nvs sector
 captured-on: 2026-12-03
-doc-version: 2
-status: open-defect
+doc-version: 4
+status: closed
 kind: defect
 ---
 
@@ -50,6 +50,11 @@ The server then most likely records a failed update for a device that runs the n
 Keep the finding for a real loss behind the adopted snapshot; the host repro becomes the regression test.
 Erasing on acknowledgement does not cover the post-update case, where no finding was raised before the log reached the foreign sector: also check whether `open` (or the rotation) can tell foreign data from a committed snapshot, and never pin a finding raised mid-attempt on the attempt's own action.
 
+## Fix
+`FlashKv::open` marks every orphan sector that is neither the newest snapshot's sector nor the next as stale, and the first commit after the open erases those sectors once its snapshot has landed (`FlashKv::erase_stale`).
+A newer snapshot can lie only behind the newest one or in the next sector, so a stale sector holds nothing to recover; a failed erase keeps the sector stale for the next commit.
+Host tests in `crates/juggler/src/ota/persist/tests/flash_kv.rs`: `foreign_sectors_behind_the_log_raise_the_finding_on_one_boot_only` (the repro, 5 boots before), `a_log_rotating_into_foreign_sectors_raises_no_finding` (the post-update case), `a_power_cut_while_stale_sectors_are_erased_keeps_the_old_or_the_new_state`.
+
 ## Owner
 
 ## Links
@@ -63,3 +68,6 @@ Erasing on acknowledgement does not cover the post-update case, where no finding
 - 2026-12-01 — Found on the remote bench during the TLS measurement runs and reproduced on the host.
 - 2026-12-03 — Captured as a defect via /bug.
 - 2026-12-04 — Seen after an update on the C3 (wave 2026-12 bench pass): a healthy update was reported 1005; severity raised to high.
+- 2026-12-04 — Fixed in the working tree (stale sectors erased by the first commit after an open), three host tests.
+- 2026-12-04 — Bench, `ddi-tls-hal` 1.5.0 right after ESP-IDF jobs: C3 one 1005 boot (foreign data in the rotation target), then pass with no finding; C6 pass on the first run (five 1005 boots before); hawkBit shows actions 42 and 43 `finished`.
+- 2026-12-04 — Closed: fix confirmed on the host tests and the C3/C6 bench.

@@ -23,11 +23,12 @@
 //! A commit writes the first flash word of its snapshot last, so a write cut short leaves that word erased; a programmed first word without a valid snapshot is therefore a committed snapshot that was damaged later ([`FlashKv::newer_record_lost`]).
 //! That finding is stored as a reserved entry in every snapshot from the next commit on, until [`FlashKv::acknowledge_record_loss`] removes it.
 //! A sector is erased only to receive the next snapshot, and never while it holds the newest valid snapshot, so a cut during an erase or a write leaves either the state before or the state after that one commit.
+//! The one exception is a stale sector: one without a valid snapshot that is neither the newest snapshot's sector nor the next, where no newer snapshot can lie (foreign data such as an ESP-IDF NVS page); the first commit after [`FlashKv::open`] erases it once its snapshot has landed, so the log never rotates into it and reads it as a lost record.
 //! After a failed or interrupted write the rest of that sector is never written again; the next commit goes to an erased sector.
 //!
 //! # Wear
 //!
-//! A commit erases at most one sector; the first commit of an empty store also erases every sector that is not blank.
+//! A commit erases at most one sector; the first commit of an empty store also erases every sector that is not blank, and the first commit after an open erases every stale sector.
 //! A sector holds `ERASE_SIZE / s` snapshots of `s` bytes (padded), so `n` commits erase at most `n / (ERASE_SIZE / s) + 1` sectors, spread over every sector of the region.
 //! A write that leaves the store unchanged (the same value again, or the removal of an absent key) commits nothing.
 //!
@@ -347,6 +348,8 @@ pub struct FlashKv<F: NorFlash> {
     recovered_from_corruption: bool,
     /// Whether a complete record that fails its CRC may have been newer than the adopted snapshot.
     newer_record_lost: bool,
+    /// Sectors without a valid snapshot where no newer snapshot can lie (bit `n` for sector `n`): foreign data, or damage older than the log; the next commit erases them.
+    stale: u64,
 }
 
 impl<F: NorFlash> core::fmt::Debug for FlashKv<F> {
@@ -511,6 +514,14 @@ impl<F: NorFlash> FlashKv<F> {
             }
         }
 
+        // A newer snapshot than the adopted one lies only behind it or in the next sector, so an orphan anywhere else holds nothing to recover (bug 024): left in place, the log would reach it later and raise the finding then.
+        let stale = best.map_or(0, |(_, sector, _)| {
+            let keep = [sector, (sector + 1) % sectors]
+                .iter()
+                .filter_map(|s| 1u64.checked_shl(*s))
+                .fold(0, |mask, bit| mask | bit);
+            orphans & !keep
+        });
         let (cursor_sector, cursor_pos) = best.map_or((0, 0), |(_, sector, end)| (sector, end));
         let mut kv = Self {
             flash,
@@ -524,6 +535,7 @@ impl<F: NorFlash> FlashKv<F> {
             next_seq: best.map_or(Some(1), |(seq, _, _)| seq.checked_add(1)),
             recovered_from_corruption: best_corrupt,
             newer_record_lost: lost_behind || lost_in_target || marked,
+            stale,
         };
         // The damaged start of the rotation target is erased by the next commit: the log rotates into it at once.
         kv.cursor_clean = !lost_in_target && kv.is_erased(cursor_sector, cursor_pos)?;
@@ -665,6 +677,7 @@ impl<F: NorFlash> FlashKv<F> {
             self.flash
                 .erase(from, from + Self::SECTOR)
                 .map_err(flash_err)?;
+            self.stale &= !1u64.checked_shl(target).unwrap_or(0);
             self.cursor_sector = target;
             self.cursor_pos = 0;
             self.cursor_clean = true;
@@ -685,7 +698,22 @@ impl<F: NorFlash> FlashKv<F> {
         self.cursor_pos += padded as u32;
         self.latest_sector = Some(self.cursor_sector);
         apply(&mut self.mirror, change);
+        self.erase_stale();
         Ok(())
+    }
+
+    /// Erases the stale sectors once a snapshot has landed; one whose erase fails stays stale for the next commit, and the commit still counts.
+    fn erase_stale(&mut self) {
+        for sector in 0..self.sectors.min(u64::BITS) {
+            let bit = 1u64 << sector;
+            if self.stale & bit == 0 || Some(sector) == self.latest_sector {
+                continue;
+            }
+            let from = self.sector_offset(sector);
+            if self.flash.erase(from, from + Self::SECTOR).is_ok() {
+                self.stale &= !bit;
+            }
+        }
     }
 
     fn find(&self, key: &str) -> Option<&Value> {

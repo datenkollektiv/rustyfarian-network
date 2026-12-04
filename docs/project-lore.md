@@ -297,15 +297,16 @@ Bootloader, table and every `app` partition are written without their trailing `
 An OTA check therefore starts from the records and the inactive-slot image of earlier jobs, of either tier.
 Fix: none on the client yet; a per-check partition erase is requested from rustyfarian-bench, and `bench/runbook/ddi-tls.md` covers the reruns.
 
-**The esp-hal record store's lost-record finding is acknowledged on delivery, and it comes back once per foreign `nvs` sector.**
+**The esp-hal record store's lost-record finding is acknowledged on delivery, and before the bug 024 fix it came back once per foreign `nvs` sector.**
 After foreign or older records the boot logs `[ota] records: a damaged record may have been newer than the ones in use` or `the OTA records are unreadable; repairing`, and the first offered action is reported 1005 `records_unreadable` without being retrieved.
 `FlashKv::acknowledge_record_loss` runs on delivery, so a `just ddi-target-reset` before it deletes the action and every later boot reports 1005 again.
 `FlashKv::open` re-derives the finding on every boot from flash: it checks only the sector right behind the newest snapshot and the sector the log rotates into next.
 A foreign-data sector there (for example an ESP-IDF NVS page) raises the finding; the next commit erases that one sector and moves the log into it, so the next boot checks the following sector, and each further foreign sector raises it again, one 1005 per boot, even though every boot acknowledged it.
 With 6 `nvs` sectors that is up to 5 boots: on 2026-12-01 the C6 needed five 1005 boots after an ESP-IDF job, the S3 one, and the C3 none (where the ESP-IDF pages land decides).
 A host reproduction (esp-hal log in sector 0, foreign data in sectors 1 to 5) reported the loss on 5 consecutive boots.
-Fix: none on the client yet (bug 024); a candidate is erasing every orphan sector when the finding is acknowledged.
-Workaround on the bench: wait until `just ddi-action` shows `code=1005`, then reset the target and rerun, and repeat that until a boot logs no `a damaged record may have been newer` line.
+The same rotation once reported 1005 for the update that had just installed the image: the first boot found nothing, the update's own commits moved the log into a foreign sector, and the updated image read it as a lost record (C3, 2026-12-04).
+Fix (bug 024, 0.9.0): the first commit after `FlashKv::open` erases every stale sector, one without a valid snapshot that is neither the newest snapshot's sector nor the next, so foreign data raises the finding on one boot at most.
+Workaround on the bench for older images: wait until `just ddi-action` shows `code=1005`, then reset the target and rerun, and repeat that until a boot logs no `a damaged record may have been newer` line.
 
 **macOS ignores `SO_RCVBUF` for the TCP window it advertises, so a host relay cannot shrink a device's send window there.**
 The advertised window stays at about 100 to 120 KB whether `SO_RCVBUF` is set on the listener, the accepted socket or both, measured with a receiver that does not read and `FIONREAD` on the buffer.
