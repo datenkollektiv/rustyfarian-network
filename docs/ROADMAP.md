@@ -1,13 +1,12 @@
 # Roadmap
 
-*Last updated: November 2026*
+*Last updated: December 2026*
 
 ## Context
 
-Both tiers run the September 2026 stack.
-The bare-metal tier pins `esp-hal 1.2.2` and `esp-radio 1.0.0-beta.1`, a pre-release to re-pin to `1.0.0` when it ships.
-The ESP-IDF tier pins `esp-idf-svc 0.53` and `esp-idf-hal 0.47`.
-The ESP-IDF tier builds against ESP-IDF v6.1.
+Both tiers build on wave `2026-12`.
+The bare-metal tier pins `esp-hal =1.2.3` and `esp-radio =1.0.0-beta.1`, a pre-release to re-pin to `1.0.0` when it ships.
+The ESP-IDF tier pins `esp-idf-svc 0.54`, `esp-idf-hal 0.48` and `esp-idf-sys 0.39`, and builds against ESP-IDF v6.1.
 Tier parity (ADR 022) is the primary API goal, with both tiers on shared `juggler` cores.
 For history, see `CHANGELOG.md` and `docs/features/archive/`.
 

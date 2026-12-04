@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-04
+
+Wave: `2026-12`
+
 ### Added
 
 - `rustyfarian-esp-hal-network` gains the DDI (hawkBit) OTA client behind `ota-ddi` with the ESP-IDF tier's names as `async fn`, and both tiers serve `https://` over one compiled-in `TrustAnchor` (`DdiTransportConfig::with_trust_anchor`) with host name verification; a bench update over `https://` passed on C3 and C6 (ESP-IDF) and on C3, C6 and S3 (esp-hal) ([ddi-client-v1](docs/features/ddi-client-v1.md), [ADR 027](docs/adr/027-ddi-transport-scope.md)).
@@ -16,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** both tiers require `pennant 0.9`, `rustyfarian-esp-idf-ws2812 0.9` and `rustyfarian-esp-hal-ws2812 0.9` (the `rustyfarian-ws2812 v0.9.0` wave), so a driver implementing `pennant 0.7` `StatusLed` no longer satisfies the trait, the ESP-IDF `Ws2812Rmt` returns its own `Error` instead of `anyhow::Error`, and the esp-hal driver's Embassy dependencies sit behind `embassy` instead of `async`.
+- **Breaking:** both tiers build on wave `2026-12` (`rustyfarian-ci/conventions/waves/2026-12.toml`): `esp-idf-svc 0.54`, `esp-idf-hal 0.48`, `esp-idf-sys 0.39` and `embuild 0.33.7` on ESP-IDF, `esp-hal =1.2.3` on bare metal, so a firmware must move to the same lines (`esp-idf-sys` is a `links` crate, the esp-hal stack is pinned exactly).
+- **Breaking:** an ESP-IDF v6 firmware must add `--cfg espidf_picolibc` to the rustflags of its `*-espidf` targets, because `esp-idf-sys 0.39` does not compile without it under picolibc.
+- **Breaking:** both tiers require `pennant 0.10`, `rustyfarian-esp-idf-ws2812 0.10` and `rustyfarian-esp-hal-ws2812 0.10` (`rustyfarian-ws2812 v0.10.0`, wave `2026-12`), so a driver implementing `pennant 0.7` `StatusLed` no longer satisfies the trait, `Ws2812Rmt::set_pixels_slice_masked` is gone from the esp-hal driver, the ESP-IDF `Ws2812Rmt` returns its own `Error` instead of `anyhow::Error`, and the esp-hal driver's Embassy dependencies sit behind `embassy` instead of `async`.
 - **Breaking:** `DdiTransportConfig` gains the public field `trust_anchor`, so code that builds it with a struct literal must add the field, or use `DdiTransportConfig::new` and `with_trust_anchor` instead.
 - **Breaking:** an ESP-IDF image that uses an `https://` DDI base URL must set `CONFIG_MBEDTLS_HAVE_TIME_DATE=y` in its `sdkconfig.defaults`, or the transport refuses it with `TlsUnavailable`.
 - **Breaking:** `rustyfarian-esp-hal-network` `MqttError` gains the `InvalidServerName(ServerNameError)` variant, which `MqttBuilder::build` returns with a trust anchor for a broker host that is not a TLS server name, so an exhaustive `match` needs a new arm even without `mqtt-tls`.
@@ -204,7 +210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `wifi-pure` crate with `WiFiConfig`, `ConnectMode` and SSID/password validation (ADR 006).
 - `rustyfarian-esp-idf-lora`: `LoraRadioAdapter` bridging to `lorawan-device 0.12`, with the `idf_esp32s3_join` and `hal_esp32s3_join` examples for Heltec WiFi LoRa 32 V3.
 
-[Unreleased]: https://github.com/datenkollektiv/rustyfarian-network/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/datenkollektiv/rustyfarian-network/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/datenkollektiv/rustyfarian-network/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/datenkollektiv/rustyfarian-network/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/datenkollektiv/rustyfarian-network/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/datenkollektiv/rustyfarian-network/compare/v0.5.0...v0.6.0

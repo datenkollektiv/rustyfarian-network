@@ -2,8 +2,11 @@
 resolver = "2"
 members = ["crates/*"]
 
+[workspace.metadata.rustyfarian]
+wave = "2026-12"
+
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 authors = ["datenkollektiv"]
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -11,7 +14,7 @@ repository = "https://github.com/datenkollektiv/rustyfarian-network"
 
 [workspace.dependencies]
 # Workspace-internal
-juggler = { path = "crates/juggler", default-features = false, version = "0.8.0" }
+juggler = { path = "crates/juggler", default-features = false, version = "0.9.0" }
 rustyfarian-esp-idf-network = { path = "crates/rustyfarian-esp-idf-network" }
 rustyfarian-esp-hal-network = { path = "crates/rustyfarian-esp-hal-network", default-features = false }
 
@@ -24,9 +27,9 @@ rgb = "0.8"
 zeroize = { version = "1.9.0", default-features = false }
 
 # ESP-IDF dependencies
-embuild = "0.33"
-esp-idf-svc = "0.53"
-esp-idf-hal = "0.47"
+embuild = "0.33.7"
+esp-idf-svc = "0.54"
+esp-idf-hal = "0.48"
 embedded-hal = "1"
 embedded-svc = "0.29"
 
@@ -44,7 +47,7 @@ sx126x = "0.3"
 # (0.18.0 requires esp-hal ~1.1). Re-pin to 1.0.0 stable when it ships.
 # These crates ship as a monorepo wave; mixing minor versions across them produces
 # feature-unification conflicts in the Wi-Fi `embassy-net-driver` + `esp-alloc` graph.
-esp-hal = { version = "=1.2.2" }
+esp-hal = { version = "=1.2.3" }
 esp-radio = { version = "=1.0.0-beta.1", default-features = false }
 esp-rtos = { version = "=0.4.0", default-features = false }
 esp-alloc = { version = "=0.11.0" }
@@ -91,11 +94,11 @@ esp-backtrace = { version = "=0.20.0", default-features = false, features = ["pa
 ssd1306 = "0.9"
 embedded-graphics = "0.8"
 
-# Cross-repo dependencies — rustyfarian-ws2812 v0.9.0 wave (2026-11-07), resolves from crates.io.
+# Cross-repo dependencies — rustyfarian-ws2812 v0.10.0 (wave 2026-12), resolves from crates.io.
 # `hal` feature pulls in `SimpleLed` (the `embedded-hal` `OutputPin` adapter for
 # simple on/off GPIO LEDs), re-exported by both tier crates.
 # The three crates move together: two semver-incompatible `pennant` versions in one graph
 # make `StatusLed` two different traits. The esp-hal driver pins the same esp-hal wave as above.
-pennant = { version = "0.9", features = ["hal"] }
-rustyfarian-esp-idf-ws2812 = { version = "0.9" }
-rustyfarian-esp-hal-ws2812 = { version = "0.9", default-features = false, features = ["pennant"] }
+pennant = { version = "0.10", features = ["hal"] }
+rustyfarian-esp-idf-ws2812 = { version = "0.10" }
+rustyfarian-esp-hal-ws2812 = { version = "0.10", default-features = false, features = ["pennant"] }

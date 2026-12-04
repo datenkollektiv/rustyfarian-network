@@ -10,6 +10,7 @@ linker = "ldproxy"
 runner = "espflash flash --ignore-app-descriptor"
 rustflags = [
     "--cfg", "espidf_time64",
+    "--cfg", "espidf_picolibc",
     "-C", "force-frame-pointers",
 ]
 
@@ -19,6 +20,7 @@ linker = "ldproxy"
 runner = "espflash flash --ignore-app-descriptor"
 rustflags = [
     "--cfg", "espidf_time64",
+    "--cfg", "espidf_picolibc",
     "-C", "force-frame-pointers",
 ]
 
@@ -28,6 +30,7 @@ linker = "ldproxy"
 runner = "espflash flash --ignore-app-descriptor"
 rustflags = [
     "--cfg", "espidf_time64",
+    "--cfg", "espidf_picolibc",
     "-C", "force-frame-pointers",
 ]
 
@@ -37,6 +40,7 @@ linker = "ldproxy"
 runner = "espflash flash --ignore-app-descriptor"
 rustflags = [
     "--cfg", "espidf_time64",
+    "--cfg", "espidf_picolibc",
     "-C", "force-frame-pointers",
 ]
 

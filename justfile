@@ -39,7 +39,7 @@ idf_dir := if shell('scripts/ramdisk-mounted.sh "$1"', ramdisk) == "true" { ramd
 # otherwise the pinned release from GitHub (the scenarios need >= v0.5.0 for `probe`, `run`, `setup`/`teardown` and prompt placeholders,
 # `pi-submit` needs >= v0.6.0 for `submit` and the `image` command).
 bench_dir := env("RUSTYFARIAN_BENCH", "")
-bench := if bench_dir != "" { 'uv run --project "' + bench_dir + '" rustyfarian-bench' } else { "uvx --from git+https://github.com/datenkollektiv/rustyfarian-bench@v0.6.0 rustyfarian-bench" }
+bench := if bench_dir != "" { 'uv run --project "' + bench_dir + '" rustyfarian-bench' } else { "uvx --from git+https://github.com/datenkollektiv/rustyfarian-bench@v0.9.0 rustyfarian-bench" }
 
 # act: a local rustyfarian-ci checkout if RUSTYFARIAN_CI points at one, otherwise the pushed @v1.
 ci_dir := env("RUSTYFARIAN_CI", "")
@@ -529,6 +529,11 @@ deny:
 [group('test & lint')]
 audit:
     cargo audit
+
+# check requirements and pins against the declared wave (needs a rustyfarian-ci checkout in RUSTYFARIAN_CI)
+[group('test & lint')]
+wave *args:
+    RUSTYFARIAN_CI="${RUSTYFARIAN_CI:?set RUSTYFARIAN_CI to a rustyfarian-ci checkout}" rustyfarian-cli wave check {{ args }}
 
 # The known exception (build-only `embuild`) is suppressed via
 # `[package.metadata.cargo-machete] ignored` in Cargo.toml with justification comments.
@@ -1032,6 +1037,10 @@ ci-build-examples:
 # CI job (audit.yml): cargo-audit advisories
 [group('ci')]
 ci-audit: audit
+
+# CI job: check requirements and pins against the declared wave
+[group('ci')]
+ci-wave: wave
 
 # run the CI jobs locally via act: all jobs, or one (`just act fmt`; requires Docker + act)
 [group('ci')]
