@@ -175,7 +175,7 @@ Watch for `rust/hard-coded-cryptographic-value` CodeQL alerts in test code — u
 
 ## Maintenance Protocol
 
-Each cycle produces three files in `audit/`:
+Each cycle produces three files in `var/audit/`:
 
 1. `YYYY-MM-DD-<cadence>-audit.md` — read-only assessment (findings, versions, CI status)
 2. `YYYY-MM-DD-<cadence>-plan.md` — executable plan, reviewed before any changes

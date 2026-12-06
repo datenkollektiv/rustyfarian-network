@@ -35,7 +35,7 @@ fi
 
 mapfile -t files < <(
     grep -rl --include='*.md' '```mermaid' "$root_dir" 2>/dev/null \
-        | grep -vE '(^|/)(node_modules|target|tmp|review-queue|vendor|\.claude)/' \
+        | grep -vE '(^|/)(node_modules|target|tmp|var|review-queue|vendor|\.claude)/' \
         || true
 )
 

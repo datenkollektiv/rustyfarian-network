@@ -6,7 +6,7 @@ Each check's header is the source of truth for its steps; this page is the order
 
 ## Pre-requisites
 
-- The boards' network reaches the NTP server on UDP 123 (G13 in `docs/critical-path.md`).
+- The boards' network reaches the NTP server on UDP 123 (G13 in `var/critical-path/critical-path.md`).
 - The remote bench answers: `just pi-submit` reads its URL, token and CA from the secrets file.
 - No lab CA, broker or DDI proxy is needed: the images open no TLS session and no MQTT session.
 
@@ -70,4 +70,4 @@ NTP_SERVER=<host[:port]> just pi-submit c3 hal_c3_sntp --check sntp --wait
 
 - Each submission ends with a verdict and a log under `bench/<board>/logs/` (git-ignored, it records board MACs).
 - Record pass or fail per board, with the date, the tested git revision, the server and the log name, under the E3a and E3b entries of `docs/features/ddi-client-v1.md`; a pass on HEAD closes the rerun E3b owes.
-- A pass with the server the release images will use also confirms G13 in `docs/critical-path.md` for that server.
+- A pass with the server the release images will use also confirms G13 in `var/critical-path/critical-path.md` for that server.

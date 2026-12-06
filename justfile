@@ -837,11 +837,11 @@ check-no-credential-logging:
 check-library-never-reboots:
     scripts/check-library-never-reboots.sh
 
-# local critical-path map (git-ignored docs/critical-path.json): just critical-path check | compute | render [--max-nodes N]; needs AGENTS_TOOLBOX
+# local critical-path map (git-ignored var/critical-path/critical-path.json): just critical-path check | compute | render [--max-nodes N]; needs AGENTS_TOOLBOX
 [group('maintenance')]
 critical-path action="render" *args:
     @test -n "{{ toolbox_dir }}" || { echo "error: set AGENTS_TOOLBOX to an agents-toolbox checkout" >&2; exit 1; }
-    python3 -I "{{ toolbox_dir }}/skills/critical-path/critical_path.py" {{ action }} docs/critical-path.json {{ args }}
+    python3 -I "{{ toolbox_dir }}/skills/critical-path/critical_path.py" {{ action }} var/critical-path/critical-path.json {{ args }}
 
 # ── ota ───────────────────────────────────────────────────────────────────
 
