@@ -26,7 +26,7 @@ use rustyfarian_esp_idf_network::wifi::{WiFiConfig, WiFiConfigExt, WiFiManager};
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 
 const SSID: &str = match option_env!("WIFI_SSID") {
     Some(s) => s,
@@ -45,11 +45,11 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     let config = WiFiConfig::new(SSID, password())
         .connect_nonblocking()
-        .with_peripherals(peripherals.modem, sys_loop, Some(nvs));
+        .with_peripherals(peripherals.modem, sys_loop, nvs.esp_partition());
     let wifi = WiFiManager::init(config)?;
 
     let ip = wifi.wait_connected_timeout(30_000)?;

@@ -69,7 +69,8 @@ fn with_store<R>(records: Records, f: impl FnOnce(&mut Store) -> R) -> Result<R,
 ///
 /// ```ignore
 /// let flash = SharedFlash::new(peripherals.FLASH)?;
-/// let records = open_records(flash)?;
+/// let nvs = NvsPartition::open(NvsHardware::new(flash), NvsProtection::Plaintext)?;
+/// let records = open_records(&nvs)?;
 /// let settings = DdiSettings::new(Version::new(1, 0, 0), "c3-supermini")?;
 /// let token = DdiToken::parse(token_hex)?;
 /// let transport = DdiTransportConfig::new("http://192.168.1.10:8080/DEFAULT", "dev-1", token);
@@ -194,8 +195,6 @@ impl DdiRuntime {
         } else {
             false
         };
-        // The records read cleanly but may be stale (a damaged newer record): owed like a repair that dropped records.
-        let report_owed = repair_owed || with_store(records, |store| store.newer_record_lost())?;
 
         let flags = OtaFlags::new(&shared.flags);
         flags.set_admission_open(boot.admission_open);
@@ -214,7 +213,7 @@ impl DdiRuntime {
 
         let partition_capacity = update_partition_capacity().map_err(DdiRuntimeError::Flash)?;
 
-        let config = WorkerConfig::new(&settings, chip, partition_capacity, &boot, report_owed);
+        let config = WorkerConfig::new(&settings, chip, partition_capacity, &boot, repair_owed);
         let worker = DdiWorker::new(accepted.endpoint.clone(), config);
         let transport = DdiTransport::from_accepted(accepted, stack);
         log::info!("[ota] DDI runtime started: run the DdiRunner in its own task");

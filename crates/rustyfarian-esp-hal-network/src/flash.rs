@@ -1,8 +1,16 @@
-//! [`SharedFlash`]: the one `FlashStorage` of a DDI firmware, shared by the OTA manager, the record store and the boot-fact reads.
+//! [`SharedFlash`]: the one `FlashStorage` of a firmware, shared by the NVS partition ([`NvsPartition`](crate::nvs::NvsPartition)), the OTA manager and the boot-fact reads.
 //!
-//! esp-storage hands out one `FlashStorage` per `FLASH` peripheral, and every user here needs it at different times: the record store commits between two chunks of a download, the boot facts read the otadata while the runtime runs.
+//! esp-storage hands out one `FlashStorage` per `FLASH` peripheral, and every user here needs it at different times: the NVS store commits between two chunks of a download, the boot facts read the otadata while the runtime runs.
 //! Each user borrows the storage for ONE synchronous flash operation inside a critical section and never across an `.await`.
 //! esp-storage masks interrupts for every flash operation anyway (its `critical-section` feature), so the borrow adds no masked time of its own.
+//!
+//! Available with `nvs` (which `ota-ddi` and `provisioning` enable); re-exported as `ota::SharedFlash` and `nvs::SharedFlash`.
+
+// The download lease is used by the DDI client only.
+#![cfg_attr(
+    not(any(feature = "ota-ddi", test)),
+    allow(dead_code, reason = "the OTA lease is used by the DDI client only")
+)]
 
 use core::cell::{Cell, RefCell};
 
@@ -110,7 +118,7 @@ impl Drop for Lease<'_> {
 }
 
 #[cfg(all(
-    feature = "ota-ddi",
+    feature = "nvs",
     any(
         feature = "esp32c3",
         feature = "esp32c6",
@@ -129,7 +137,7 @@ mod shared {
 
     /// Experimental: API may change before 1.0.
     ///
-    /// The firmware's one `FlashStorage`, shared by [`EspHalOtaManager::new_shared`](super::super::EspHalOtaManager::new_shared), [`open_records`](super::super::open_records) and [`read_hardware_facts`](super::super::read_hardware_facts).
+    /// The firmware's one `FlashStorage`, shared by [`NvsPartition`](crate::nvs::NvsPartition) and, with `ota-ddi`, by `EspHalOtaManager::new_shared` and `read_hardware_facts`.
     ///
     /// Create it once, early in `main`, from the `FLASH` peripheral; it lives for the whole program.
     /// `&SharedFlash` implements `NorFlash`: every call borrows the storage for that one operation inside a critical section, so no borrow ever spans an `.await`.
@@ -138,7 +146,7 @@ mod shared {
     /// ```ignore
     /// let peripherals = esp_hal::init(esp_hal::Config::default());
     /// let flash = SharedFlash::new(peripherals.FLASH)?;
-    /// let records = open_records(flash)?;
+    /// let nvs = NvsPartition::open(NvsHardware::new(flash), NvsProtection::Plaintext)?;
     /// ```
     pub struct SharedFlash(OnceShared<FlashStorage<'static>>, LeaseCell);
 
@@ -232,7 +240,7 @@ mod shared {
 }
 
 #[cfg(all(
-    feature = "ota-ddi",
+    feature = "nvs",
     any(
         feature = "esp32c3",
         feature = "esp32c6",

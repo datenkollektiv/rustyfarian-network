@@ -48,9 +48,9 @@ use esp_idf_svc::{
         peripherals::Peripherals,
         units::Hertz,
     },
-    nvs::EspDefaultNvsPartition,
 };
 use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, QoS};
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::wifi::{WiFiConfig, WiFiManager};
 use ssd1306::{mode::BufferedGraphicsMode, prelude::*, I2CDisplayInterface, Ssd1306};
 use std::time::{Duration, Instant};
@@ -95,7 +95,7 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     // ── OLED display (SDA=GPIO8, SCL=GPIO9), optional ─────────────────────
     // `init()` fails with an I2C error when no SSD1306 answers on the bus; the
@@ -132,7 +132,7 @@ fn main() -> anyhow::Result<()> {
     let wifi = WiFiManager::new_without_led(
         peripherals.modem,
         sys_loop,
-        Some(nvs),
+        nvs.esp_partition(),
         WiFiConfig::new(env::WIFI_SSID, env::wifi_pass()),
     )?;
     let ip_str = match wifi.get_ip(10_000)? {

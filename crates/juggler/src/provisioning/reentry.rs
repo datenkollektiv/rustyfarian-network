@@ -72,13 +72,15 @@ pub fn gate_reentry<T, E>(
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "provisioning-kv"))]
 mod tests {
     use super::*;
     use crate::provisioning::{KvProvisioningStore, ProvisioningKv, SchemaProfile};
     use crate::test_support::test_psk;
+    use alloc::borrow::ToOwned;
+    use alloc::collections::BTreeMap;
+    use alloc::string::String;
     use core::cell::Cell;
-    use std::collections::BTreeMap;
 
     #[derive(Default)]
     struct CountingKv<'a> {

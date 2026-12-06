@@ -38,9 +38,9 @@ use esp_idf_svc::{
     eventloop::EspSystemEventLoop,
     hal::{gpio::PinDriver, peripherals::Peripherals},
     mqtt::client::EspMqttClient,
-    nvs::EspDefaultNvsPartition,
 };
 use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, QoS};
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::wifi::{WiFiConfig, WiFiManager};
 use std::{
     sync::{
@@ -66,7 +66,7 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     // ── LEDs (active high: set_high = ON, set_low = OFF) ──────────────────
     let mut led_conn = PinDriver::output(peripherals.pins.gpio0)?; // TL: connection
@@ -80,7 +80,7 @@ fn main() -> anyhow::Result<()> {
     let wifi = WiFiManager::new_without_led(
         peripherals.modem,
         sys_loop,
-        Some(nvs),
+        nvs.esp_partition(),
         WiFiConfig::new(env::WIFI_SSID, env::wifi_pass()),
     )?;
     match wifi.get_ip(10_000)? {

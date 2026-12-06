@@ -4,6 +4,8 @@
 
 Proposed — awaiting maintainer sign-off.
 
+Amended 2026-12-05: §4 and "On declining NVS interop" are superseded by [ADR 029](029-nvs-shared-store-on-both-tiers.md), implemented in 0.10.0 (see the Amendment 2026-12-05 section).
+
 The maintainer explicitly requested an ADR-level evaluation of the two load-bearing technology choices — the captive-portal network substrate and the flash credential store — rather than a gut-feel pick.
 This ADR recommends; the maintainer decides.
 
@@ -258,6 +260,16 @@ The `SoftApHandle` parameter and the validation-only zero-MAC check in `start()`
 The session keeps the AP MAC for the per-device-name pre-fill feature instead of discarding it.
 Both changes are breaking (the `start()` signature and the default SSID rename) and are documented in `CHANGELOG.md` with migration notes.
 See [hal-provisioning-ap-ownership-v1](../features/archive/hal-provisioning-ap-ownership-v1.md) and [ssid-override-v1](../features/archive/ssid-override-v1.md) for the full contract.
+
+## Amendment 2026-12-05 — Store decision superseded by ADR 029
+
+- §4 (the flash credential store) and the "On declining NVS interop" rationale are superseded by [ADR 029](029-nvs-shared-store-on-both-tiers.md) once that ADR is accepted.
+- ADR 029 replaces the hand-rolled A/B store with the `rf_prov` record in NVS through `esp-nvs`, in the standard `nvs` partition.
+- The "re-provisioning event" consequence of a cross-tier swap is withdrawn once ADR 029 is accepted.
+- The dedicated non-NVS partition rule of §4 is withdrawn with it.
+- What stays: the SoftAP lifecycle (§2), the portal substrate (§3) and the security contract (§5).
+- 2026-12-07: 0.10.0 removes the A/B store (`juggler` feature `flash-store`) and its `StoreError`; the hal `ProvisioningStore::open(&NvsPartition)` keeps the record in namespace `rf_prov` and returns `anyhow::Result` like the ESP-IDF store.
+- The TLV region at its raw offset is left alone, so an existing esp-hal device is re-provisioned.
 
 ## References
 

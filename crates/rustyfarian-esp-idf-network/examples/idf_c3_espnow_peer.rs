@@ -54,7 +54,7 @@ use rustyfarian_esp_idf_network::espnow::{
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::hal::task::block_on;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 
 #[path = "../../../examples-shared/espnow_peer_app.rs"]
 mod espnow_peer_app;
@@ -162,13 +162,13 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     // ── ESP-NOW on the owned SoftAP radio ───────────────────────────────
     let espnow = EspIdfEspNow::init_with_radio_config(
         peripherals.modem,
         sys_loop,
-        Some(nvs),
+        nvs.esp_partition(),
         EspNowConfig::default().with_country(COUNTRY),
     )?;
 

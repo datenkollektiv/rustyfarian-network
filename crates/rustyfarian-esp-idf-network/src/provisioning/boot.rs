@@ -52,7 +52,6 @@ mod inner {
 
     use esp_idf_svc::eventloop::EspSystemEventLoop;
     use esp_idf_svc::hal::modem::Modem;
-    use esp_idf_svc::nvs::EspDefaultNvsPartition;
 
     use juggler::mqtt::resolve_client_id;
     use juggler::provisioning::{
@@ -64,6 +63,7 @@ mod inner {
     use juggler::wifi::JoinFailure;
 
     use crate::mqtt::MqttConfig;
+    use crate::nvs::NvsPartition;
     use crate::provisioning::store::ProvisioningStore;
     use crate::provisioning::{PortalConfig, ProvisioningBuilder, ProvisioningEvent};
     use crate::wifi::{WiFiConfig, WiFiManager, POLL_INTERVAL_MS};
@@ -105,7 +105,7 @@ mod inner {
     /// The portal-fallback bookkeeping of a bundle loaded with
     /// [`WifiMqttBoot::load_with_fallback`].
     struct FallbackJoin {
-        nvs: EspDefaultNvsPartition,
+        nvs: NvsPartition,
         recorder: Mutex<JoinRecorder>,
     }
 
@@ -113,8 +113,8 @@ mod inner {
         /// Persists `counts`, best-effort: a failed write is logged and the boot
         /// goes on, at worst one boot early or late to the fallback.
         fn persist(&self, counts: FailureCounts) {
-            if let Err(e) = ProvisioningStore::open(self.nvs.clone())
-                .and_then(|mut s| s.save_failure_counts(counts))
+            if let Err(e) =
+                ProvisioningStore::open(&self.nvs).and_then(|mut s| s.save_failure_counts(counts))
             {
                 log::warn!("Portal fallback: failed to save the failure counters: {e:#}");
             }
@@ -146,7 +146,7 @@ mod inner {
         /// from the stored data.  A record under a non-`WifiMqttDevice` profile
         /// is **not** an error; it yields
         /// [`WifiMqttLoadOutcome::OtherProfile`].
-        pub fn load(nvs: EspDefaultNvsPartition) -> anyhow::Result<WifiMqttLoadOutcome> {
+        pub fn load(nvs: &NvsPartition) -> anyhow::Result<WifiMqttLoadOutcome> {
             Self::load_with(nvs, Self::default_client_id)
         }
 
@@ -183,12 +183,12 @@ mod inner {
         /// # Example
         ///
         /// ```ignore
-        /// WifiMqttBoot::load_with(nvs, |cfg| {
+        /// WifiMqttBoot::load_with(&nvs, |cfg| {
         ///     Ok(format!("my-{}", cfg.device_name().chars().take(8).collect::<String>()))
         /// })?;
         /// ```
         pub fn load_with(
-            nvs: EspDefaultNvsPartition,
+            nvs: &NvsPartition,
             client_id_fn: impl FnOnce(&ProvisioningConfig) -> anyhow::Result<String>,
         ) -> anyhow::Result<WifiMqttLoadOutcome> {
             let store = ProvisioningStore::open(nvs)?;
@@ -215,7 +215,7 @@ mod inner {
         ///
         /// As [`load_with`](Self::load_with).  The hook itself cannot fail.
         pub fn load_with_reentry(
-            nvs: EspDefaultNvsPartition,
+            nvs: &NvsPartition,
             reentry: impl FnOnce() -> ReentryRequest,
             client_id_fn: impl FnOnce(&ProvisioningConfig) -> anyhow::Result<String>,
         ) -> anyhow::Result<WifiMqttLoadOutcome> {
@@ -255,12 +255,12 @@ mod inner {
         ///
         /// As [`load_with`](Self::load_with).
         pub fn load_with_fallback(
-            nvs: EspDefaultNvsPartition,
+            nvs: &NvsPartition,
             policy: FallbackPolicy,
             reentry: impl FnOnce() -> ReentryRequest,
             client_id_fn: impl FnOnce(&ProvisioningConfig) -> anyhow::Result<String>,
         ) -> anyhow::Result<WifiMqttLoadOutcome> {
-            let store = match gate_reentry(reentry, || ProvisioningStore::open(nvs.clone()))? {
+            let store = match gate_reentry(reentry, || ProvisioningStore::open(nvs))? {
                 ReentryGate::Portal => return Ok(WifiMqttLoadOutcome::PortalRequested),
                 ReentryGate::FactoryReset => return Ok(WifiMqttLoadOutcome::FactoryResetRequested),
                 ReentryGate::Proceed(store) => store,
@@ -281,7 +281,7 @@ mod inner {
                 return Ok(WifiMqttLoadOutcome::FallbackPortal { reason, failures });
             }
             boot.fallback = Some(FallbackJoin {
-                nvs,
+                nvs: nvs.clone(),
                 recorder: Mutex::new(JoinRecorder::new(policy, counts)),
             });
             Ok(WifiMqttLoadOutcome::Ready(boot))
@@ -638,7 +638,7 @@ mod inner {
     pub fn run_wifi_mqtt_portal(
         modem: Modem<'static>,
         sys_loop: EspSystemEventLoop,
-        nvs: EspDefaultNvsPartition,
+        nvs: &NvsPartition,
         config: BootConfig<'_>,
     ) -> anyhow::Result<PortalOutcome> {
         let mut builder = ProvisioningBuilder::new(config.portal);
@@ -697,13 +697,13 @@ mod inner {
     pub fn run_wifi_mqtt_fallback_portal(
         modem: Modem<'static>,
         sys_loop: EspSystemEventLoop,
-        nvs: EspDefaultNvsPartition,
+        nvs: &NvsPartition,
         config: BootConfig<'_>,
     ) -> anyhow::Result<PortalOutcome> {
         if config.portal.profile != SchemaProfile::WifiMqttDevice {
             anyhow::bail!("the fallback portal serves only the WifiMqttDevice profile");
         }
-        let mut store = ProvisioningStore::open(nvs.clone())?;
+        let mut store = ProvisioningStore::open(nvs)?;
         let has_record = store
             .load()?
             .is_some_and(|stored| stored.profile() == SchemaProfile::WifiMqttDevice);

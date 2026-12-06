@@ -41,9 +41,10 @@
 //! just flash idf_esp32s3_mqtt_lwt
 //! ```
 
+use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
-use esp_idf_svc::{eventloop::EspSystemEventLoop, nvs::EspDefaultNvsPartition};
 use rustyfarian_esp_idf_network::mqtt::{to_esp_qos, LwtConfig, MqttBuilder, QoS};
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::wifi::{WiFiConfig, WiFiConfigExt, WiFiManager};
 
 #[path = "common/env.rs"]
@@ -103,11 +104,11 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     let wifi_config = WiFiConfig::new(env::WIFI_SSID, env::wifi_pass())
         .connect_nonblocking()
-        .with_peripherals(peripherals.modem, sys_loop, Some(nvs));
+        .with_peripherals(peripherals.modem, sys_loop, nvs.esp_partition());
     let wifi = WiFiManager::init(wifi_config)?;
     match wifi.get_ip(WIFI_FIRST_CONNECT_WAIT_MS)? {
         Some(ip) => log::info!("Wi-Fi connected — IP: {}", ip),

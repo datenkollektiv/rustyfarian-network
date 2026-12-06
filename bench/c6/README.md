@@ -20,6 +20,9 @@ Connect the USB port wired to the chip's USB-Serial-JTAG (the DevKitC has two).
 | `ddi-tls-idf` | `idf_c6_ddi_tls` | ESP-IDF DDI over `https://` (note 5) | (note 5) |
 | `ddi-tls-measure-hal` | `hal_c6_ddi_tls_measure` | esp-hal TLS heap and stack measurement, ADR 028 (note 6) | (note 6) |
 | `ddi-tls-measure-idf` | `idf_c6_ddi_tls` | ESP-IDF heap and stack marks of the release image, ADR 028 (note 7) | as `ddi-tls-idf`, see `bench/runbook/ddi-tls-measure.md` |
+| `nvs-store` | `idf_c6_nvs_store`, `hal_c6_nvs_store` | the OTA and provisioning stores in the `nvs` partition across both tiers, ADR 029; four submissions (ESP-IDF, esp-hal, ESP-IDF, then a read-only esp-hal clean check), values restored at the end | none; keeps `nvs`, run before any check that erases flash |
+| `nvs-store-enc` | `idf_c6_nvs_store_enc`, `hal_c6_nvs_store_enc` | the same on the test partition `nvs_enc` with a throwaway bench key, and the refusal of a second key and of the plaintext reading, ADR 029; six submissions | `just nvs-bench-keys` first; job order and build variables in `nvs-store-enc.toml` |
+| `nvs-store-refusal` | `idf_c6_nvs_store`, `hal_c6_nvs_store`, `idf_c6_nvs_store_enc`, `hal_c6_nvs_store_enc` | a mode change is refused through `NvsPartition::open` on both tiers: plaintext open of the encrypted test data, keyed open of plaintext data; no partition changes, ADR 029; five submissions | right after `nvs-store-enc`, same keys; job order, swapped table and build variables in `nvs-store-refusal.toml` |
 
 1. DDI OTA against a lab server: forced update, `up_to_date` and chip gate (1007), cancel and reset mid-download, rollback (1004) and its sticky refusal, wrong sha256 (1002).
    - Each row probed on the server.

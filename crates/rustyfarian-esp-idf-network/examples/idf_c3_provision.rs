@@ -33,7 +33,7 @@ use rustyfarian_esp_idf_network::provisioning::{
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 
 /// Compile-time Wi-Fi fallback (same pattern as `idf_c3_connect`). When NVS is
 /// empty but these are set at build time, a real application would use them
@@ -68,9 +68,9 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
-    let store = ProvisioningStore::open(nvs.clone())?;
+    let store = ProvisioningStore::open(&nvs)?;
     if store.is_provisioned()? {
         if let Some(cfg) = store.load()? {
             // Never log anything derived from a secret — not even its length.
@@ -143,7 +143,7 @@ fn main() -> anyhow::Result<()> {
     let session = ProvisioningBuilder::new(config)
         .with_status_entry("role", "provision-demo")
         .on_event(|event| log::info!("Provisioning event: {event:?}"))
-        .start(peripherals.modem, sys_loop, nvs)?;
+        .start(peripherals.modem, sys_loop, &nvs)?;
 
     log::info!(
         "Portal running — connect to the AP and open http://{}/",

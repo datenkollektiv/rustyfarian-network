@@ -1,11 +1,11 @@
-//! Bare-metal flash credential store and SoftAP captive-portal provisioning.
+//! NVS credential store and SoftAP captive-portal provisioning.
 //!
-//! This crate provides:
+//! This module provides:
 //!
-//! 1. A two-sector wear-levelled flash store ([`ProvisioningStore`]) that
-//!    persists a [`ProvisioningConfig`] across device reboots.  The on-flash
-//!    layout is a CRC-protected TLV record with a sequence counter for
-//!    torn-write recovery.
+//! 1. An NVS-backed store ([`ProvisioningStore`], ADR 029) that persists a
+//!    [`ProvisioningConfig`] in the namespace `rf_prov` of the
+//!    [`NvsPartition`](crate::nvs::NvsPartition), the namespace and keys of the
+//!    ESP-IDF tier.
 //!
 //! 2. A SoftAP captive-portal provisioning substrate ([`ProvisioningBuilder`])
 //!    that spawns the DHCP, DNS, and HTTP tasks and returns a
@@ -13,15 +13,15 @@
 //!
 //! # No-std
 //!
-//! This crate is `#![no_std]`. The store and its `MockFlash` host tests live
-//! in `juggler::provisioning::flash_store` (`just test-provisioning`). The embassy tasks require
-//! `features = ["esp32c3", "embassy", "rt"]` (or `esp32c6` / `esp32s3`).
+//! This crate is `#![no_std]` + `alloc`. The record rules of the store and their
+//! host tests live in `juggler::provisioning::kv_store` (`just test-provisioning`).
+//! The embassy tasks require `features = ["esp32c3", "embassy", "rt"]` (or
+//! `esp32c6` / `esp32s3`).
 //!
-//! # Real-hardware use
+//! # Migration from 0.9
 //!
-//! Real-hardware use requires `esp-storage = { features = ["critical-section"] }`
-//! in the consuming binary. This is the consuming binary's concern; the
-//! cache-disable-during-flash-write hazard is tracked in esp-idf#10079.
+//! The two-sector TLV store at a caller-chosen flash offset is gone; nothing of
+//! it is read or erased. An esp-hal device is re-provisioned once (ADR 029).
 
 /// Minimal DHCP server substrate for the SoftAP captive-portal.
 pub(crate) mod dhcp;
@@ -32,9 +32,23 @@ pub(crate) mod portal;
 /// Public provisioning builder / session API.
 pub mod session;
 
-// The NorFlash store is the shared rung-1 driver in `juggler` (ADR 023); it is
-// re-exported here at its historical path.
-pub use juggler::provisioning::flash_store::{ProvisioningStore, StoreError};
+/// The NVS-backed store (ADR 029).
+#[cfg(any(
+    feature = "esp32c3",
+    feature = "esp32c6",
+    feature = "esp32",
+    feature = "esp32s3"
+))]
+mod store;
+#[cfg(any(
+    feature = "esp32c3",
+    feature = "esp32c6",
+    feature = "esp32",
+    feature = "esp32s3"
+))]
+pub use store::ProvisioningStore;
+
+pub use juggler::provisioning::FailureCounts;
 
 // ── Public session API ─────────────────────────────────────────────────────────
 

@@ -28,12 +28,13 @@
 
 use embassy_futures::join::join;
 use embassy_time::{Duration, Instant, Timer};
+use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::{peripherals::Peripherals, task::block_on};
 use esp_idf_svc::mqtt::client::EspMqttClient;
-use esp_idf_svc::{eventloop::EspSystemEventLoop, nvs::EspDefaultNvsPartition};
 use rustyfarian_esp_idf_network::mqtt::{
     to_esp_qos, LwtConfig, MqttBuilder, MqttHandle, QoS, TryPublishError,
 };
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::wifi::{WiFiConfig, WiFiConfigExt, WiFiManager};
 
 #[path = "common/env.rs"]
@@ -74,11 +75,11 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     let wifi_config = WiFiConfig::new(env::WIFI_SSID, env::wifi_pass())
         .connect_nonblocking()
-        .with_peripherals(peripherals.modem, sys_loop, Some(nvs));
+        .with_peripherals(peripherals.modem, sys_loop, nvs.esp_partition());
     spike::name_next_threads(Some(c"wifi-link"));
     let wifi = WiFiManager::init(wifi_config)?;
     spike::name_next_threads(None);

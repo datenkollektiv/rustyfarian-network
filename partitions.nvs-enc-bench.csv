@@ -1,0 +1,11 @@
+# Bench only: partition table of the `*_nvs_store_enc` images of both tiers (ADR 029); scripts/flash.sh picks it by example name.
+# `nvs` stays at 0x9000 / 0x6000 like on every other bench image, so the default NVS of other jobs is never moved or blanked.
+# `nvs_enc` is the test partition of the NVS encryption round: plain `data, nvs` (not flagged encrypted), the firmware supplies the throwaway key.
+# It sits in the gap partitions.ota.csv leaves between phy_init and ota_0, which no OTA image writes; an image on espflash's default table
+# puts its factory app at 0x10000 and overwrites it, which the probe reports as foreign data (the first ESP-IDF job of `nvs-store-enc` erases it).
+# The bench leaves data partitions alone, so `nvs_enc` keeps its content from job to job while only these images run.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+phy_init, data, phy,     0xf000,   0x1000
+nvs_enc,  data, nvs,     0x12000,  0x8000
+factory,  app,  factory, 0x20000,  0x1E0000

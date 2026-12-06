@@ -13,8 +13,8 @@
 //! [`crate::mqtt`], keeping one authoritative implementation of each rule.
 //!
 //! Both tiers share the captive portal's logic from here (ADR 023): the
-//! request sequencer [`PortalMachine`] (rung 3), the NorFlash store
-//! `flash_store` (rung 1, feature `flash-store`), and the flat helpers
+//! request sequencer [`PortalMachine`] (rung 3), the NVS record store
+//! `kv_store` (feature `provisioning-kv`), and the flat helpers
 //! (nonce, pre-fill, start-up plan, DNS codec, boot classification). The tiers
 //! keep only the I/O.
 //!
@@ -31,12 +31,10 @@ pub mod device_name;
 pub mod dns;
 pub mod error;
 pub mod fallback;
-#[cfg(feature = "flash-store")]
-pub mod flash_store;
 pub mod form;
 pub mod html_json_escape;
 pub mod identity;
-#[cfg(feature = "std")]
+#[cfg(feature = "provisioning-kv")]
 pub mod kv_store;
 pub mod portal;
 pub mod portal_deadlines;
@@ -67,7 +65,7 @@ pub use fallback::{
 };
 pub use form::{parse_form, parse_form_with, parse_wifi_form, ExtraField};
 pub use identity::{IdentityRule, DDI_TOKEN_KEY};
-#[cfg(feature = "std")]
+#[cfg(feature = "provisioning-kv")]
 pub use kv_store::{KvProvisioningStore, ProvisioningKv};
 pub use portal::{
     body_nonce_matches, compose_mqtt_uri, format_nonce, nonce_matches, plan_portal, PortalPlan,

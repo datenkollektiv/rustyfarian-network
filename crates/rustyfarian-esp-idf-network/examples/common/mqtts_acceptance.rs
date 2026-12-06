@@ -29,10 +29,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
+use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
-use esp_idf_svc::{eventloop::EspSystemEventLoop, nvs::EspDefaultNvsPartition};
 use juggler::tls::WALL_CLOCK_FLOOR_SECS;
 use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, MqttConfig, MqttHandle, QoS, TrustAnchor};
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::wifi::{softap_mac, WiFiConfig, WiFiManager};
 
 /// The one trust anchor of the image: the CA certificate file `DDI_CA_CERT` named at build time, with the NUL mbedTLS needs after a PEM text.
@@ -234,9 +235,14 @@ fn app() -> anyhow::Result<Infallible> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
     let wifi_config = WiFiConfig::new(settings.ssid, crate::env::wifi_pass());
-    let wifi = WiFiManager::new_without_led(peripherals.modem, sys_loop, Some(nvs), wifi_config)?;
+    let wifi = WiFiManager::new_without_led(
+        peripherals.modem,
+        sys_loop,
+        nvs.esp_partition(),
+        wifi_config,
+    )?;
     let started = Instant::now();
     let ip = loop {
         match wifi.wait_connected_timeout(WIFI_WAIT_MS) {

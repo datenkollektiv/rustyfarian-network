@@ -11,7 +11,7 @@
 //! On a new image that still awaits its health check, the bootloader then rolls back to the previous one, so a broken or misconfigured image never sits idle; an image flashed over serial restarts until it is fixed.
 //! Wi-Fi gets until the health policy's failure deadline (counted from boot) to come up.
 //!
-//! Hook order of the DDI runtime, as on the ESP-IDF tier: `DdiRuntime::new` (validates every DDI setting before anything touches the store or the radio), `open_records` before Wi-Fi, `DdiRuntime::start` once Wi-Fi is up (its `DdiRunner` spawned as a task), `run_health_policy` on the main task.
+//! Hook order of the DDI runtime, as on the ESP-IDF tier: `DdiRuntime::new` (validates every DDI setting before anything touches the store or the radio), `NvsPartition::open` and `open_records` before Wi-Fi, `DdiRuntime::start` once Wi-Fi is up (its `DdiRunner` spawned as a task), `run_health_policy` on the main task.
 //! The example's `before_runtime` step runs once Wi-Fi is up, before MQTT and `DdiRuntime::start`: nothing in the lab DDI examples, the SNTP wall clock in the `hal_*_ddi_tls` images, the acceptance checks in the TLS acceptance images; an error from it refuses the start like a missing value.
 //! The app owns the rest: it subscribes the nudge topic through `MqttHandle::subscribe` and hands every inbound topic to `DdiNudge::on_message` from its receive loop, supplies the health predicate (Wi-Fi ready and MQTT connected) and the restart callback, the only place the device is ever reset.
 //! Feedback carries no timestamp on this tier.
@@ -27,11 +27,12 @@ use esp_radio::wifi::Interface;
 use juggler::ota::UrlForLog;
 use juggler::sntp::NtpServer;
 use rustyfarian_esp_hal_network::mqtt::{MqttBuilder, MqttConfig, MqttHandle, MqttRunner, QoS};
+use rustyfarian_esp_hal_network::nvs::{NvsHardware, NvsPartition, NvsProtection, SharedFlash};
 use rustyfarian_esp_hal_network::ota::ddi::{
     open_records, DdiNudge, DdiRunner, DdiRuntime, DdiSettings, DdiToken, DdiTransportConfig,
     RestartFn, TrustAnchor,
 };
-use rustyfarian_esp_hal_network::ota::{SharedFlash, Version, TARGET_CHIP};
+use rustyfarian_esp_hal_network::ota::{Version, TARGET_CHIP};
 use rustyfarian_esp_hal_network::wifi::{
     link_task, AsyncWifiHandle, WiFiConfig, WiFiConfigExt, WiFiManager,
 };
@@ -355,8 +356,10 @@ async fn app(
     let mqtt = nudge_via.configure(MqttBuilder::new(mqtt_config), anchor)?;
 
     let flash = SharedFlash::new(flash).map_err(|e| format!("{e}"))?;
+    let nvs = NvsPartition::open(NvsHardware::new(flash), NvsProtection::Plaintext)
+        .map_err(|e| format!("the NVS partition cannot be opened: {e}"))?;
     let records =
-        open_records(flash).map_err(|e| format!("the OTA record store cannot be opened: {e}"))?;
+        open_records(&nvs).map_err(|e| format!("the OTA record store cannot be opened: {e}"))?;
 
     let wifi_config =
         WiFiConfig::new(config.ssid, crate::env::wifi_pass()).with_wifi_scheduler_running(wifi);

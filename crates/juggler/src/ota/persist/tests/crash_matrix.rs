@@ -585,3 +585,60 @@ fn a_full_attempt_after_a_lost_counter_ends_as_one_pending_report() {
         expect: Expect::AttemptReported { left: Some(V_NEW) },
     });
 }
+
+/// The recovery-image dimension (ADR 029, decision 10): the commits after the boot-slot switch are read by the image that boots next, the new one or, after a bootloader rollback, the old one, maybe on the other tier.
+/// `begin+good` / `begin+died` cover a plain attempt; this covers a DDI-bound one, every commit cut applied, lost or failed, recovered on either image.
+#[cfg(feature = "ota-ddi")]
+#[test]
+fn a_ddi_attempt_recovers_on_the_new_image_or_after_a_rollback() {
+    fn run_ddi_begin(s: &mut OtaStore<FaultKv>) {
+        use crate::ota::ddi::wire::{ActionId, PollResponse};
+        use crate::ota::ddi::AdmittedOffer;
+        let artifact =
+            PollResponse::parse(br#"{"_links":{"deploymentBase":{"href":"http://h/fw.bin"}}}"#)
+                .expect("poll")
+                .deployment_base
+                .expect("link");
+        let offer = AdmittedOffer {
+            action: ActionId::parse("42").unwrap(),
+            version: V_NEW,
+            artifact,
+            sha256: [0; 32],
+            size: 1234,
+            success_detail: None,
+        };
+        if s.begin_ddi_attempt(&offer, SLOT_B, false).is_ok() {
+            let _ = s.mark_boot_selected();
+        }
+    }
+    let recoveries = [
+        (
+            "ddi-begin+new-image",
+            hw(SLOT_B, SlotState::PendingVerify, None),
+            Some(V_NEW),
+            Expect::Generic,
+        ),
+        (
+            "ddi-begin+new-image-valid",
+            hw(SLOT_B, SlotState::Valid, None),
+            Some(V_NEW),
+            Expect::AttemptCompleted,
+        ),
+        (
+            "ddi-begin+rolled-back",
+            hw(SLOT_A, SlotState::Valid, Some((SLOT_B, SlotState::Invalid))),
+            Some(V_OLD),
+            Expect::AttemptReported { left: Some(V_NEW) },
+        ),
+    ];
+    for (name, hw, running_version, expect) in recoveries {
+        run_matrix(&Scenario {
+            name,
+            setup: setup_counter,
+            run: run_ddi_begin,
+            hw,
+            running_version,
+            expect,
+        });
+    }
+}

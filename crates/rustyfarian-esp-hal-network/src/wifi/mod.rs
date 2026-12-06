@@ -943,16 +943,11 @@ mod driver {
     }
 }
 
-// Only `ProvisioningBuilder` consumes the scheduler choice outside this module.
+// Only `ProvisioningBuilder` consumes the scheduler choice outside this module (no portal on the classic ESP32).
 #[cfg(all(
     feature = "embassy",
     feature = "provisioning",
-    any(
-        feature = "esp32c6",
-        feature = "esp32c3",
-        feature = "esp32s3",
-        feature = "esp32"
-    )
+    any(feature = "esp32c6", feature = "esp32c3", feature = "esp32s3")
 ))]
 pub(crate) use driver::Scheduler;
 #[cfg(all(

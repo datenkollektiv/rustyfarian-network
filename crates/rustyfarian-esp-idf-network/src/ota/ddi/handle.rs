@@ -114,7 +114,7 @@ impl DdiShared {
 /// use rustyfarian_esp_idf_network::ota::Version;
 ///
 /// # fn restart_device() {}
-/// # fn demo(nvs: esp_idf_svc::nvs::EspDefaultNvsPartition) -> anyhow::Result<()> {
+/// # fn demo(nvs: &rustyfarian_esp_idf_network::nvs::NvsPartition) -> anyhow::Result<()> {
 /// let records = open_records(nvs)?;
 /// let settings = DdiSettings::new(Version::new(1, 0, 0), "c3-supermini")?;
 /// let token = DdiToken::parse("0123456789abcdef0123456789abcdef").unwrap();

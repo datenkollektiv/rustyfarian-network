@@ -15,6 +15,9 @@
 | `ddi-tls-hal` | `hal_esp32s3_ddi_tls` | esp-hal DDI over `https://` (note 2) | (note 2) |
 | `ddi-tls-measure-hal` | `hal_esp32s3_ddi_tls_measure` | esp-hal TLS heap and stack measurement, ADR 028 (note 3) | (note 3) |
 | `mqtts-squeeze-hal` | `hal_esp32s3_ddi_tls_measure` | `mqtts://` through a squeezed TCP window, ADR 028 (note 4) | (note 4) |
+| `nvs-store` | `idf_esp32s3_nvs_store`, `hal_esp32s3_nvs_store` | the OTA and provisioning stores in the `nvs` partition across both tiers, ADR 029; four submissions (ESP-IDF, esp-hal, ESP-IDF, then a read-only esp-hal clean check), values restored at the end | none; keeps `nvs`, run before any check that erases flash |
+| `nvs-store-enc` | `idf_esp32s3_nvs_store_enc`, `hal_esp32s3_nvs_store_enc` | the same on the test partition `nvs_enc` with a throwaway bench key, and the refusal of a second key and of the plaintext reading, ADR 029; six submissions | `just nvs-bench-keys` first; job order and build variables in `nvs-store-enc.toml` |
+| `nvs-store-refusal` | `idf_esp32s3_nvs_store`, `hal_esp32s3_nvs_store`, `idf_esp32s3_nvs_store_enc`, `hal_esp32s3_nvs_store_enc` | a mode change is refused through `NvsPartition::open` on both tiers: plaintext open of the encrypted test data, keyed open of plaintext data; no partition changes, ADR 029; five submissions | right after `nvs-store-enc`, same keys; job order, swapped table and build variables in `nvs-store-refusal.toml` |
 
 1. `mqtts://` on both tiers.
    - Closed while the wall clock is unset, connects once it is set.

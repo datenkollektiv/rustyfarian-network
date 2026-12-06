@@ -1,14 +1,14 @@
 //! NVS backend of the persisted OTA records.
 //!
 //! [`EspNvsKv`] is the only [`OtaKv`] implementation for ESP-IDF; every record rule and write order lives in `juggler::ota::persist::OtaStore`.
-//! Namespace `ota`, read-write, opened on the caller's partition clone (this module never takes the partition itself).
+//! Namespace `ota`, read-write, opened on the caller's [`NvsPartition`] (this module never takes the partition itself).
 
 use std::ffi::CString;
 
-use esp_idf_svc::handle::RawHandle;
-use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 use esp_idf_svc::sys::{esp, nvs_commit, nvs_set_str, EspError};
 use juggler::ota::persist::{KvError, KvStr, OtaKv, OtaStore, StoreError, NVS_NAMESPACE};
+
+use crate::nvs::{NvsNamespace, NvsPartition};
 
 /// Longest NVS string this module reads: 32 ASCII bytes plus the terminating NUL.
 const STR_BUF_LEN: usize = 33;
@@ -20,7 +20,7 @@ const STR_BUF_LEN: usize = 33;
 /// `set_str` is a single atomic NVS replace (no erase first), so a failed or interrupted write keeps the previous value.
 /// The ASCII check after the read stays as a second line of defence.
 /// `set_u8` / `set_u32` on a key that exists with another type replace it (no `ESP_ERR_NVS_TYPE_MISMATCH`; ESP-IDF v5.3.3 `nvs_storage.cpp` `Storage::writeItem` lines 397, 474, 514), which the repair of a mistyped `rb` relies on; with `CONFIG_NVS_LEGACY_DUP_KEYS_COMPATIBILITY=y` the old entry would stay behind as an unreachable duplicate that a typed read never sees.
-pub struct EspNvsKv(EspNvs<NvsDefault>);
+pub struct EspNvsKv(NvsNamespace);
 
 impl core::fmt::Debug for EspNvsKv {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -117,18 +117,19 @@ fn valid_namespace(namespace: &str) -> bool {
     (1..=NAMESPACE_MAX_LEN).contains(&namespace.len()) && !namespace.contains('\0')
 }
 
-/// Opens the record store on `partition` in the namespace [`NVS_NAMESPACE`] (`"ota"`).
+/// Opens the record store on `nvs` in the namespace [`NVS_NAMESPACE`] (`"ota"`).
 ///
 /// Same as [`open_store_in`] with the default namespace.
+/// A tier gap (ADR 022): the esp-hal tier builds the store from `NvsOtaKv::open(&nvs)` and `OtaStore::open`.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::Kv`] when the namespace cannot be opened.
-pub fn open_store(partition: EspDefaultNvsPartition) -> Result<OtaStore<EspNvsKv>, StoreError> {
-    open_store_in(partition, NVS_NAMESPACE)
+pub fn open_store(nvs: &NvsPartition) -> Result<OtaStore<EspNvsKv>, StoreError> {
+    open_store_in(nvs, NVS_NAMESPACE)
 }
 
-/// Opens the record store on `partition` in `namespace`.
+/// Opens the record store on `nvs` in `namespace`.
 ///
 /// Performs no NVS reads or writes beyond opening the namespace.
 /// The install epoch is drawn from the hardware RNG the first time an id is handed out; a weak source would only weaken report deduplication after an NVS erase.
@@ -142,14 +143,16 @@ pub fn open_store(partition: EspDefaultNvsPartition) -> Result<OtaStore<EspNvsKv
 ///
 /// Returns [`StoreError::Kv`] with code [`KvError::CODE_INVALID_VALUE`] for an invalid `namespace` (nothing is opened), and [`StoreError::Kv`] when the namespace cannot be opened.
 pub fn open_store_in(
-    partition: EspDefaultNvsPartition,
+    nvs: &NvsPartition,
     namespace: &str,
 ) -> Result<OtaStore<EspNvsKv>, StoreError> {
     if !valid_namespace(namespace) {
         return Err(StoreError::Kv(invalid_value()));
     }
-    let nvs = EspNvs::new(partition, namespace, true).map_err(|e| StoreError::Kv(kv_err(e)))?;
-    Ok(OtaStore::open(EspNvsKv(nvs), random_u32))
+    let ns = nvs
+        .namespace(namespace)
+        .map_err(|e| StoreError::Kv(kv_err(e)))?;
+    Ok(OtaStore::open(EspNvsKv(ns), random_u32))
 }
 
 #[cfg(test)]

@@ -4,8 +4,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use juggler::ota::{OtaStore, StoreError};
+
+use crate::nvs::NvsPartition;
 
 use super::{note_boot_slot_idf, open_store, EspNvsKv};
 
@@ -38,7 +39,7 @@ impl Records {
 /// # Errors
 ///
 /// [`StoreError`] when the store cannot be opened.
-pub fn open_records(nvs: EspDefaultNvsPartition) -> Result<Records, StoreError> {
+pub fn open_records(nvs: &NvsPartition) -> Result<Records, StoreError> {
     let mut store = open_store(nvs)?;
     match note_boot_slot_idf(&mut store) {
         Ok(note) => log::info!("[ota] boot slot noted: {note:?}"),

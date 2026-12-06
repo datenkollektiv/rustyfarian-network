@@ -101,8 +101,8 @@ mod chip {
     use esp_bootloader_esp_idf::partitions::{read_partition_table, PARTITION_TABLE_MAX_LEN};
     use esp_storage::FlashStorage;
     use juggler::ota::persist::{
-        note_boot_slot, BusyRetry, FlashKv, HardwareFacts, HardwareReadError, NoteBoot,
-        NoteBootError, OtaStore, FACTORY_SLOT,
+        note_boot_slot, BusyRetry, HardwareFacts, HardwareReadError, NoteBoot, NoteBootError,
+        OtaStore, FACTORY_SLOT,
     };
     use juggler::ota::{OtaError, SlotId};
 
@@ -216,7 +216,7 @@ mod chip {
     ///
     /// [`NoteBootError::Store`] when a record cannot be read or written, [`NoteBootError::Hardware`] when the running slot cannot be read.
     pub fn note_boot_slot_hal(
-        store: &mut OtaStore<FlashKv<&'static SharedFlash>>,
+        store: &mut OtaStore<crate::nvs::NvsOtaKv>,
     ) -> Result<NoteBoot, NoteBootError> {
         note_boot_slot(store, read_running_slot)
     }

@@ -15,14 +15,16 @@ impl KvError {
     pub const CODE_TYPE_MISMATCH: i32 = -0x7001;
     /// A value was over-long or not ASCII.
     pub const CODE_INVALID_VALUE: i32 = -0x7002;
-    /// A flash read, write or erase failed (the NOR-flash backend, `FlashKv`).
+    /// A flash read, write or erase failed, or the NVS data could not be read (the esp-hal NVS backend; after it the backend refuses writes for the rest of the boot).
     pub const CODE_FLASH: i32 = -0x7003;
-    /// The store has no room for another key, or its sequence counter is exhausted (`FlashKv`).
+    /// The NVS partition has no room for another entry (the esp-hal NVS backend).
     pub const CODE_STORE_FULL: i32 = -0x7004;
-    /// The flash region of the store is too small, misaligned, outside the flash or missing (`FlashKv`).
+    /// The flash region of the store is unusable; no current backend reports it, and the code stays reserved.
     pub const CODE_GEOMETRY: i32 = -0x7005;
-    /// The store is already open: a platform allows one store per boot.
+    /// The store is already open: a platform allows one record store per boot.
     pub const CODE_ALREADY_OPEN: i32 = -0x7006;
+    /// The store is in use by another task (the esp-hal NVS backend's shared partition); nothing was read or written, retry.
+    pub const CODE_BUSY: i32 = -0x7007;
 
     /// Creates an error with `code`.
     pub const fn new(code: i32) -> Self {
@@ -55,20 +57,6 @@ pub trait OtaKv {
     fn set_str(&mut self, key: &str, value: &str) -> Result<(), KvError>;
     /// Removes a key; an absent key is `Ok`.
     fn remove(&mut self, key: &str) -> Result<(), KvError>;
-    /// Whether the backend found, when it was opened, that a record newer than the state it serves may have been lost to corruption.
-    ///
-    /// `false` unless the backend can tell (`FlashKv` can, and it keeps the finding across reboots until [`acknowledge_record_loss`](Self::acknowledge_record_loss)); the runtime then owes the server a `records_unreadable` report for the next offered action, as after a repair.
-    fn newer_record_lost(&self) -> bool {
-        false
-    }
-    /// Clears [`newer_record_lost`](Self::newer_record_lost) for this boot and the following ones, once the report it owes is stored.
-    ///
-    /// # Errors
-    ///
-    /// The backend's write error; the finding then stays.
-    fn acknowledge_record_loss(&mut self) -> Result<(), KvError> {
-        Ok(())
-    }
 }
 
 impl core::fmt::Display for KvError {
@@ -80,6 +68,7 @@ impl core::fmt::Display for KvError {
             Self::CODE_STORE_FULL => f.write_str("OTA store has no room for another key"),
             Self::CODE_GEOMETRY => f.write_str("OTA store flash region is unusable"),
             Self::CODE_ALREADY_OPEN => f.write_str("OTA store is already open"),
+            Self::CODE_BUSY => f.write_str("OTA store is in use by another task"),
             code => write!(f, "OTA store backend error {code}"),
         }
     }

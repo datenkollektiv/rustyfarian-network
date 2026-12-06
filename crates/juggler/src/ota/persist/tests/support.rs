@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use crate::ota::persist::fault_kv::FaultKv;
+use crate::ota::persist::fault_kv::{FaultKv, Outcome};
 use crate::ota::persist::{HardwareFacts, OtaStore, UpdateSlot};
 use crate::ota::{SlotId, SlotState, Version};
 
@@ -87,19 +87,27 @@ pub fn put_request(kv: &FaultKv, id: u32, why: &str, from: &str) {
 /// How a commit is made to misbehave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// The commit applies, then the store is dead until revived (power loss).
+    /// The commit applies, then the store is dead until revived (power loss; the `esp-nvs` roll-forward of an interrupted commit).
     Crash,
+    /// The power is cut inside the commit and the commit is lost (ESP-IDF's roll-back of an interrupted commit); the store is dead until revived.
+    CutLost,
     /// The commit fails and is not applied.
     Fail,
     /// A string set fails after its erase applied.
     FailAfterErase,
 }
 
-pub const FAULTS: [Fault; 3] = [Fault::Crash, Fault::Fail, Fault::FailAfterErase];
+pub const FAULTS: [Fault; 4] = [
+    Fault::Crash,
+    Fault::CutLost,
+    Fault::Fail,
+    Fault::FailAfterErase,
+];
 
 pub fn arm(kv: &FaultKv, fault: Fault, n: usize) {
     match fault {
-        Fault::Crash => kv.crash_after(n),
+        Fault::Crash => kv.cut_during(n, Outcome::Applied),
+        Fault::CutLost => kv.cut_during(n, Outcome::Lost),
         Fault::Fail => kv.fail_at(n),
         Fault::FailAfterErase => kv.fail_after_erase(n),
     }

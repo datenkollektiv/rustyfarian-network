@@ -15,9 +15,11 @@
 //! | `ota` | `ota` (incl. `ota::persist`, `ota::health`, `FailReason`, `RollbackReason`) | `heapless`, `sha2` |
 //! | `ota-ddi` | `ota::ddi` | `serde`, `serde_json`, `zeroize` (implies `ota` and `tls`, needs `alloc`) |
 //! | `tls` | `tls::ServerName` (the rest of `tls` is always compiled) | none (needs `alloc`) |
-//! | `ota-flash-kv` | `ota::persist::FlashKv` | `embedded-storage` (implies `ota`, no `alloc`) |
 //! | `provisioning` | `provisioning` | `heapless`, `zeroize` (implies wifi+mqtt) |
-//! | `flash-store` | `provisioning::flash_store` | `embedded-storage` (implies `provisioning`) |
+//! | `provisioning-kv` | `provisioning::kv_store` | `anyhow` without `std` (implies `provisioning`, needs `alloc`) |
+//! | `nvs` | `nvs` (probe, page parsing, old-log sweep, shared values) | `embedded-storage` (no `alloc`) |
+//! | `nvs-encryption` | `nvs` cipher, key derivation, encrypting layer | `aes`, `zeroize` (implies `nvs`, no `alloc`) |
+//! | `nvs-encryption-bench-key` | `nvs::NvsProtection::BenchKey` (bench only) | none (implies `nvs-encryption`) |
 //! | `embassy` | `espnow::EmbassyClock` | `embassy-time` (no time driver, ADR 021) |
 //! | `mock` | `wifi::mock`, `lora::mock`, `espnow::mock` | (implies wifi+lora+espnow) |
 //!
@@ -53,11 +55,6 @@
 //!   `serde`, `serde_json` (no default features, `alloc`) and `zeroize`;
 //!   implies `ota`. The base `ota` feature stays free of all three.
 //!
-//! - **`ota-flash-kv`** — `ota::persist::FlashKv`, the record store's backend
-//!   over raw NOR flash (`embedded-storage`): an append-only, CRC-checked
-//!   snapshot log that survives a power cut at any write or erase step, for a
-//!   platform without NVS (the esp-hal tier). Implies `ota`; no `alloc`.
-//!
 //! - **`provisioning`** — SoftAP captive-portal form parsing, field validation,
 //!   and provisioning state machine. **This is a meta-feature that enables
 //!   `wifi` and `mqtt`** because the two shipped `SchemaProfile`s
@@ -65,6 +62,27 @@
 //!   those domains and are part of the public provisioning API. `lora` is not
 //!   implied, so a Wi-Fi + MQTT device does not pull `lorawan-device`; enable it
 //!   alongside for `LoraFields::to_lora_config`. Requires `heapless` and `zeroize`.
+//!
+//! - **`provisioning-kv`** — the shared provisioning record store
+//!   (`provisioning::KvProvisioningStore` over the key-level
+//!   `provisioning::ProvisioningKv` trait), the same on both tiers (ADR 029).
+//!   `no_std` + `alloc`; errors are `anyhow::Error` without `std`. Implies
+//!   `provisioning`; `std` does not imply it.
+//!
+//! - **`nvs`** — the pure half of the tier-neutral NVS store (ADR 029): the
+//!   read-only pre-mount probe, NVS page and entry parsing, the recognition and
+//!   sweep of the old esp-hal record log, and the values both tiers'
+//!   `NvsPartition::open` share (`NvsProtection`, the refusal types). `no_std`,
+//!   no `alloc`, no cryptography.
+//!
+//! - **`nvs-encryption`** — ESP-IDF v6.1 NVS encryption in software: the
+//!   XTS-AES-256 entry cipher, the HMAC key derivation over a tier's
+//!   `nvs::HmacUpstream`, and the encrypting `NorFlash` layer under `esp-nvs`.
+//!   Implies `nvs`; no `alloc`.
+//!
+//! - **`nvs-encryption-bench-key`** — bench only: the throwaway key of
+//!   `NvsProtection::BenchKey`, read from `NVS_BENCH_KEY` at build time.
+//!   Never part of a release image.
 //!
 //! ### Utility features
 //!
@@ -100,17 +118,28 @@
 
 // alloc is needed in tests (provisioning + espnow mocks use alloc::format! etc.)
 // and by the `ota-ddi` JSON types (String, serde_json), and by `tls::ServerName` (`tls`).
+// The shared provisioning store (`provisioning-kv`) and the NVS test flash (`nvs` + `mock`) need it too.
 #[cfg(any(
     test,
     feature = "ota-ddi",
     feature = "tls",
     feature = "std",
-    all(feature = "mock", feature = "mqtt")
+    feature = "provisioning-kv",
+    all(feature = "mock", feature = "mqtt"),
+    all(feature = "mock", feature = "nvs")
 ))]
 extern crate alloc;
 
-// Shared test fixtures; every user sits under `wifi`, `mqtt` (provisioning implies both) or `espnow`.
-#[cfg(all(test, any(feature = "wifi", feature = "mqtt", feature = "espnow")))]
+// Shared test fixtures; every user sits under `wifi`, `mqtt` (provisioning implies both), `espnow` or `nvs`.
+#[cfg(all(
+    test,
+    any(
+        feature = "wifi",
+        feature = "mqtt",
+        feature = "espnow",
+        feature = "nvs"
+    )
+))]
 pub(crate) mod test_support;
 
 // ── Always-available (no feature gate) ──────────────────────────────────────
@@ -145,3 +174,6 @@ pub mod ota;
 
 #[cfg(feature = "provisioning")]
 pub mod provisioning;
+
+#[cfg(feature = "nvs")]
+pub mod nvs;

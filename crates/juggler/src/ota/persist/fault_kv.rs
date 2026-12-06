@@ -16,6 +16,18 @@ pub const CRASHED: i32 = -1;
 /// A write or read failed by injection.
 pub const INJECTED: i32 = -2;
 
+/// What a power cut inside one commit leaves (ADR 029, decision 10).
+///
+/// NVS writes an entry, then marks it in the page bitmap; a cut between the two is read differently by the two tiers' NVS implementations: `esp-nvs` mostly rolls the entry forward (the new value), ESP-IDF rolls it back (the old value).
+/// Whichever tier mounts next settles it, so the store must accept either outcome of every commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The commit is applied (the new value).
+    Applied,
+    /// The commit is lost (the old value).
+    Lost,
+}
+
 /// A stored value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Val {
@@ -47,12 +59,12 @@ struct Inner {
     commits: usize,
     reads: usize,
     crash_after: Option<usize>,
+    cut_lost: Option<usize>,
     fail_at: Option<usize>,
     fail_after_erase: Option<usize>,
     fail_read_at: Option<usize>,
     corrupt: BTreeMap<String, i32>,
     crashed: bool,
-    record_lost: bool,
 }
 
 fn err(code: i32) -> KvError {
@@ -68,6 +80,10 @@ impl Inner {
         let n = self.commits;
         if self.fail_at == Some(n) {
             return Err(err(INJECTED));
+        }
+        if self.cut_lost == Some(n) {
+            self.crashed = true;
+            return Err(err(CRASHED));
         }
         match (&op, &value) {
             (Op::Set, Some(v)) => {
@@ -228,6 +244,14 @@ impl FaultKv {
         self.inner.borrow_mut().crash_after = Some(n);
     }
 
+    /// The power is cut inside commit `n`: it is applied or lost per `outcome`, and the store is dead until [`FaultKv::revive`].
+    pub fn cut_during(&self, n: usize, outcome: Outcome) {
+        match outcome {
+            Outcome::Applied => self.crash_after(n),
+            Outcome::Lost => self.inner.borrow_mut().cut_lost = Some(n),
+        }
+    }
+
     /// Commit `n` returns an error and is not applied; the store survives.
     pub fn fail_at(&self, n: usize) {
         self.inner.borrow_mut().fail_at = Some(n);
@@ -256,16 +280,11 @@ impl FaultKv {
             .insert(key.to_string(), code);
     }
 
-    /// Makes [`OtaKv::newer_record_lost`] read `true` until it is acknowledged.
-    #[cfg(feature = "ota-ddi")]
-    pub fn set_record_lost(&self) {
-        self.inner.borrow_mut().record_lost = true;
-    }
-
     /// Clears every fault and the dead flag; the map survives ("reboot").
     pub fn revive(&self) {
         let mut i = self.inner.borrow_mut();
         i.crash_after = None;
+        i.cut_lost = None;
         i.fail_at = None;
         i.fail_after_erase = None;
         i.fail_read_at = None;
@@ -279,15 +298,6 @@ impl FaultKv {
 }
 
 impl OtaKv for FaultKv {
-    fn newer_record_lost(&self) -> bool {
-        self.inner.borrow().record_lost
-    }
-
-    fn acknowledge_record_loss(&mut self) -> Result<(), KvError> {
-        self.inner.borrow_mut().record_lost = false;
-        Ok(())
-    }
-
     fn get_u8(&self, key: &str) -> Result<Option<u8>, KvError> {
         self.get(key, |v| if let Val::U8(x) = v { Some(*x) } else { None })
     }

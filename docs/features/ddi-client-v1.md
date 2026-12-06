@@ -112,10 +112,9 @@ Consumer code that targets both tiers must allow for them.
 - `DdiRuntime::start(records, stack)` also takes the station `Stack` and returns `(DdiHandle, DdiRunner)`; the firmware spawns `DdiRunner::run`.
 - ESP-IDF `start(records)` returns `DdiHandle` and starts its own threads.
 - `RestartFn` is a plain `fn()`, where ESP-IDF takes `Arc<dyn Fn() + Send + Sync>`, so a capturing closure does not compile on esp-hal.
-- `open_records` takes the `&'static SharedFlash` from `SharedFlash::new(peripherals.FLASH)`, where ESP-IDF takes an `EspDefaultNvsPartition`.
-- Records are a `FlashKv` log in the `nvs` data partition; the ESP-IDF tier keeps them in NVS and is unchanged.
-- A lost record makes the next offered action report `closed` + `failure` + 1005 `records_unreadable` instead of being applied.
-- The store keeps that finding across reboots until the 1005 verdict is stored.
+- Since 0.10.0 `open_records(&nvs)` takes the `NvsPartition` on both tiers, and the records sit in NVS namespace `ota` on both (ADR 029); only the `NvsHardware` argument of `NvsPartition::open` differs.
+- A repair that dropped records makes the next offered action report `closed` + `failure` + 1005 `records_unreadable` instead of being applied.
+- The `FlashKv` lost-record finding of 0.9.x is gone with `FlashKv`.
 - The DDI download always checks the image header chip against `TARGET_CHIP`, because bare-metal slot activation does not read the header.
 - `EspHalOtaManager` has no `with_expected_chip`; the ESP-IDF `OtaSession` keeps it as an opt-in.
 - After a download selected its slot for the next boot, every later download of that boot fails with `FlashBusy` until the reset.
@@ -161,7 +160,7 @@ Consumer code that targets both tiers must allow for them.
 - A `rolled_back` report that the removed MQTT OTA runtime left undelivered keeps every DDI offer blocked (`unbound_report_blocks`), and the boot warning says so.
 - Only `OtaStore::mark_report_delivered` clears it, and its last caller was the MQTT OTA runtime of release 0.8.x, which ran on ESP-IDF only.
 - Recovery on ESP-IDF: flash a release 0.8.x MQTT OTA image once so that it delivers the report, or erase the OTA records (the `ota` NVS namespace).
-- Recovery on esp-hal: the records are a `FlashKv` log that no released MQTT OTA image reads, so erasing is the only option.
+- Recovery on esp-hal: before 0.10.0 the records were a `FlashKv` log that no released MQTT OTA image reads, so erasing is the only option; since 0.10.0 the records are the same NVS namespace as on ESP-IDF.
 - `just erase-flash` erases the records on both tiers, together with everything else in flash.
 
 ### Transport and security
@@ -253,7 +252,7 @@ Consumer code that targets both tiers must allow for them.
 | Device id (note below), equal to controller id, MQTT username and client id | One identity for all three uses | Separate names per service |
 | `IdentityRule::{Open, Ddi}` as a runtime option on both tiers, Wi-Fi+MQTT only | One id, enforced at the portal; the open rule keeps old consumers | Compile-time only |
 | Token is the extra `ddi_token` (`x_ddi_token` in NVS), grammar `[0-9a-f]{32,64}` | CR and LF never reach a header; the grammar is shared with `DdiToken::parse` | A dedicated portal field |
-| Token storage encrypted in release image; plaintext NVS only in lab-board build | The library store is plaintext NVS; encryption is the device image's concern | Encrypt in this library |
+| Token storage encrypted in release image; plaintext NVS only in lab-board build | The library store is plaintext NVS unless the image opens it with `NvsProtection::HmacKey` (opt-in since 0.10.0, ADR 029) | Encrypt in this library |
 | No provisioned DDI base URL this round; examples keep `DDI_BASE_URL` | `check_base_url` needs alloc, which the no-alloc esp-hal store lacks | A `ddi_base_url` extra, ESP-IDF only |
 
 - Device id grammar: `^[a-z0-9][a-z0-9-]{2,19}$`.
@@ -405,7 +404,7 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - Image signature verification is out of scope (device-repo work), so sha256 detects corruption only.
 - Residual clock risk: the clock floor is the fixed 2024-01-01 constant (`WALL_CLOCK_FLOOR_SECS`), not the build date, and SNTP is unauthenticated.
   Since 2026-12-02 the esp-hal SNTP helper refuses a re-sync that steps the clock back more than 5 s, but the first answer of a boot is unauthenticated (bug 026), and the ESP-IDF tier's re-syncs are not bounded (bug 025).
-- Plaintext NVS for the token is a lab-board build only, and a release image keeps it in encrypted storage that the device repo's image provides (profile 0.4.0 §2).
+- Plaintext NVS for the token is a lab-board build only, and a release image keeps it in encrypted storage that the device repo's image provides (profile 0.4.0 §2); since 0.10.0 that can be the library's `NvsProtection::HmacKey` on the ESP32-C3, C6 and S3 (ADR 029), not yet proven with an eFuse key.
 - Release images must not raise `CONFIG_LOG_MAXIMUM_LEVEL` above INFO, enable `CONFIG_MBEDTLS_DEBUG`, write a core dump to UART or run a panic GDB stub.
 
 ## Open Questions
@@ -502,7 +501,6 @@ The harness differences F1 to F7 and the rows that do not run on the host are ta
 - `crates/juggler/src/tls.rs`: `TrustAnchor`, `TrustAnchorError`, `ServerName`, `ServerNameError`, `MAX_TRUST_ANCHOR_BYTES`, `MAX_SERVER_NAME_BYTES`, `WALL_CLOCK_FLOOR_SECS` and `clock_is_set`, re-exported from `juggler::ota::ddi`.
 - `crates/rustyfarian-esp-hal-network/src/ota/ddi/plan.rs`: `TLS_AVAILABLE`, `accept_with` and `connect_gate`; `clock.rs` next to it holds `set_wall_clock`.
 - `crates/juggler/src/ota/ddi/wire/code.rs`: `ProfileCode::for_reason`, the reason-to-code table.
-- `crates/juggler/src/ota/persist/tests/flash_kv.rs`: the lost-record host tests.
 - `crates/rustyfarian-esp-idf-network/src/ota/ddi/`: the DDI runtime (`worker`, `download`, `handle`, `nudge`).
 - `crates/rustyfarian-esp-idf-network/src/ota/downloader.rs:63`: `url_for_log`.
 - `crates/rustyfarian-esp-hal-network/src/ota/mod.rs`: `TARGET_CHIP` per chip.

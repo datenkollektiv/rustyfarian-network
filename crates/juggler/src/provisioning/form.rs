@@ -585,15 +585,17 @@ fn set_form_error(slot: &mut Option<ValidationError>, error: ValidationError) {
     }
 }
 
-/// Inserts an extra field, folding empty-key, duplicate-key and capacity
-/// problems into a single body-level error.
+/// Inserts an extra field, folding empty-key, comma-in-key, duplicate-key and
+/// capacity problems into a single body-level error.
 fn insert_extra(
     extras: &mut heapless::Vec<ExtraField, EXTRA_FIELDS_MAX>,
     form_error: &mut Option<ValidationError>,
     key: &str,
     value: &str,
 ) {
-    if key.is_empty() {
+    // The store joins extra names with commas, so a name with one (`%2C`
+    // decodes to `,`) could never be erased reliably.
+    if key.is_empty() || key.contains(',') {
         set_form_error(form_error, ValidationError::MalformedBody);
         return;
     }
@@ -1584,6 +1586,18 @@ mod tests {
         assert_eq!(too_many, 1);
         let form_count = errors.iter().filter(|e| e.field == Field::Form).count();
         assert_eq!(form_count, 1);
+    }
+
+    /// `%2C` decodes to a comma, which the store's comma-joined index cannot
+    /// hold; the name is refused before anything is stored.
+    #[test]
+    fn extra_key_with_a_comma_is_malformed_body() {
+        let mut body = valid_body().to_string();
+        body.push_str("&room%2Cfloor=attic");
+        let errors = parse_form(&body, LORAWAN).expect_err("comma in an extra key");
+        assert!(errors
+            .iter()
+            .any(|e| e.field == Field::Form && e.error == ValidationError::MalformedBody));
     }
 
     #[test]

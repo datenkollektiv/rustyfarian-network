@@ -16,13 +16,16 @@
 
 use anyhow::Context as _;
 
-use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
-use esp_idf_svc::sys::EspError;
+use std::ffi::CString;
+
+use esp_idf_svc::sys::{esp, nvs_commit, nvs_set_str, EspError, ESP_ERR_INVALID_ARG};
 
 use juggler::provisioning::kv_store::NVS_NAMESPACE;
 use juggler::provisioning::{
     FailureCounts, KvProvisioningStore, ProvisioningConfig, ProvisioningKv,
 };
+
+use crate::nvs::{NvsNamespace, NvsPartition};
 
 /// Stack buffer size for a single `get_str` read.
 ///
@@ -33,9 +36,10 @@ const READ_BUF_LEN: usize = 256;
 /// [`ProvisioningKv`] over the `rf_prov` NVS namespace.
 ///
 /// String reads go through a [`READ_BUF_LEN`]-byte stack buffer, above every
-/// value the store writes; writes and removals use the `EspNvs` calls
-/// directly.
-struct EspNvsProvisioningKv(EspNvs<NvsDefault>);
+/// value the store writes. String writes replace the entry atomically
+/// (`nvs_set_str`, then `nvs_commit`), as the trait requires; `u8` writes and
+/// removals use the `EspNvs` calls directly.
+struct EspNvsProvisioningKv(NvsNamespace);
 
 impl ProvisioningKv for EspNvsProvisioningKv {
     type Error = EspError;
@@ -54,7 +58,16 @@ impl ProvisioningKv for EspNvsProvisioningKv {
     }
 
     fn set_str(&mut self, key: &str, value: &str) -> Result<(), EspError> {
-        self.0.set_str(key, value)
+        let invalid = || EspError::from_infallible::<ESP_ERR_INVALID_ARG>();
+        let c_key = CString::new(key).map_err(|_| invalid())?;
+        let c_value = CString::new(value).map_err(|_| invalid())?;
+        let handle = self.0.handle();
+        // SAFETY: `handle` is the open NVS handle owned by `self.0`, which outlives this call; both pointers come from live `CString`s that are NUL-terminated.
+        // `EspNvs::set_str` is not used: it erases the key first, so an interrupted set would lose the old value (the OTA backend avoids it the same way).
+        // `nvs_set_str` alone replaces the entry atomically (new entry written, then the old one erased).
+        esp!(unsafe { nvs_set_str(handle, c_key.as_ptr(), c_value.as_ptr()) })?;
+        // SAFETY: same handle as above.
+        esp!(unsafe { nvs_commit(handle) })
     }
 
     fn remove(&mut self, key: &str) -> Result<(), EspError> {
@@ -76,12 +89,13 @@ pub struct ProvisioningStore {
 impl ProvisioningStore {
     /// Experimental: API may change before 1.0.
     ///
-    /// Opens (creating if absent) the `rf_prov` NVS namespace read/write.
-    pub fn open(partition: EspDefaultNvsPartition) -> anyhow::Result<Self> {
-        let nvs = EspNvs::new(partition, NVS_NAMESPACE, true)
+    /// Opens (creating if absent) the `rf_prov` namespace of `nvs` read/write; the esp-hal tier's `ProvisioningStore::open` takes the same argument (ADR 022).
+    pub fn open(nvs: &NvsPartition) -> anyhow::Result<Self> {
+        let ns = nvs
+            .namespace(NVS_NAMESPACE)
             .context("failed to open NVS namespace 'rf_prov'")?;
         Ok(Self {
-            inner: KvProvisioningStore::new(EspNvsProvisioningKv(nvs)),
+            inner: KvProvisioningStore::new(EspNvsProvisioningKv(ns)),
         })
     }
 
@@ -140,6 +154,11 @@ impl ProvisioningStore {
     /// Removes every provisioning key, returning the namespace to an
     /// unprovisioned state, the `schema_ver` guard first.
     /// See [`KvProvisioningStore::erase_all`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when a removal fails; the erase is then incomplete, and
+    /// a retry finishes it.
     pub fn erase_all(&mut self) -> anyhow::Result<()> {
         self.inner.erase_all()
     }

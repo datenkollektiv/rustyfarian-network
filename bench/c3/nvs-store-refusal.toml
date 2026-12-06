@@ -1,0 +1,26 @@
+# Mode-change refusal check of the NVS stores (ADR 029 decision 8) on the C3 Super Mini, through each tier's real `NvsPartition::open`:
+# a plaintext open of encrypted data and a keyed open of plaintext data must both be refused by the probe, and nothing may be written.
+# Run it right after `nvs-store-enc` on the same board, with the same keys: it starts from the encrypted data that check leaves in the
+# test region at 0x12000, and only that region is ever written. The default `nvs` region (0x9000) is only hashed.
+# Jobs 1 to 3 use the swapped table partitions.nvs-store-swap.csv (NVS_STORE_TABLE=swap; the test region is labelled `nvs`, the default
+# region `nvs_keep`), so a plaintext image opens the test region; jobs 4 and 5 use partitions.nvs-enc-bench.csv like `nvs-store-enc`.
+# Submit them one at a time, in this order:
+#   1. NVS_STORE_TABLE=swap NVS_STORE_EXPECT=refused just pi-submit c3 idf_c3_nvs_store --check nvs-store-refusal --wait
+#   2. NVS_STORE_TABLE=swap NVS_STORE_EXPECT=refused just pi-submit c3 hal_c3_nvs_store --check nvs-store-refusal --wait
+#   3. NVS_STORE_TABLE=swap NVS_STORE_ERASE_TEST_PARTITION=1 just pi-submit c3 idf_c3_nvs_store --check nvs-store-refusal --wait
+#   4. NVS_BENCH_KEY="$(cat tmp/nvs-bench-keys/k1.hex)" NVS_STORE_EXPECT=refused-plaintext-data just pi-submit c3 idf_c3_nvs_store_enc --check nvs-store-refusal --wait
+#   5. NVS_BENCH_KEY="$(cat tmp/nvs-bench-keys/k1.hex)" NVS_STORE_EXPECT=refused-plaintext-data just pi-submit c3 hal_c3_nvs_store_enc --check nvs-store-refusal --wait
+# What each job proves: 1 and 2 a plaintext open of the encrypted test data is refused on both tiers (`unreadable (mismatch)`,
+# `PASS REFUSED`); 3 ESP-IDF erases the test region (the switch accepts only the region at 0x12000, here labelled `nvs`) and writes
+# plaintext data there through the stores (`WROTE`); 4 and 5 a keyed open (the bench key of `nvs-store-enc`) of that plaintext data is
+# refused on both tiers (`plaintext`, `PASS REFUSED`). Every refusal job hashes both regions before and after the open and fails if
+# either changed, or if the refusal has another reason (for example `unreadable (foreign)`: app code of an image on another table).
+# The last job is read-only, so the image the bench reruns before the next check writes nothing.
+examples = ["hal_c3_nvs_store", "idf_c3_nvs_store", "hal_c3_nvs_store_enc", "idf_c3_nvs_store_enc"]
+
+[[step]]
+say = "Wait for the verdict of this job of the NVS mode-change refusal check (20 s settle first)"
+expect = 'NVSSTORE (hal|idf) verdict: (WROTE|PASS REFUSED)'
+reject = 'NVSSTORE (hal|idf) verdict: FAIL|NVSSTORE (hal|idf) error|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 90
+arm = false       # the verdict repeats every 5 s; the open line comes before the step

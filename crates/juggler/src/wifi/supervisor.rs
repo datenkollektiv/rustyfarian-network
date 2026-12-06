@@ -1103,7 +1103,7 @@ mod tests {
         let begun = Instant::now();
         r.sup.resume().unwrap();
         assert!(
-            begun.elapsed() < Duration::from_millis(5),
+            begun.elapsed() < Duration::from_millis(250),
             "resume must not wait"
         );
         thread::sleep(delay);

@@ -139,7 +139,7 @@ Chunked request bodies are refused because the body is bounded and known before 
 
 A runtime plain-HTTP flag, or a plain-HTTP setting in the provisioned extras, is refused because anyone who reaches the portal could flip it.
 
-A CA certificate provisioned into NVS is refused because NVS is plaintext and writable from the portal.
+A CA certificate provisioned into NVS is refused because NVS is writable from the portal, and it is plaintext unless the image opts into NVS encryption (ADR 029).
 A public CA bundle is refused because the fleet uses one trust anchor.
 
 Async on the ESP-IDF tier now is refused, because each request would cost a thread hop and a channel, and the IDF runtime would have to `block_on` its own transport.

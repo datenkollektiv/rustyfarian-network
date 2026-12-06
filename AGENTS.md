@@ -70,7 +70,7 @@ just setup [esp|tools|clang]     # idempotent: esp = espup toolchain + ldproxy +
 just fmt                   # cargo fmt — modifies files
 just verify                # fmt-check + host lints + guard scripts + all host tests — offline, host-only, non-modifying
 just verify-idf            # ESP-IDF tier: workspace check + clippy, per-domain checks and lints (riscv32imac-esp-espidf)
-just verify-hal            # bare-metal tier: per-domain cross-checks and the no_std OTA DDI and flash-KV checks
+just verify-hal            # bare-metal tier: per-domain cross-checks (incl. check-nvs-hal) and the no_std OTA DDI and NVS checks
 just ci                    # verify + deny + verify-idf + verify-hal
 just clippy-hal            # clippy the bare-metal crate on its own C3/C6/S3 targets, incl. the two ESP-NOW examples (not in the local gates; CI runs it as ci-clippy-hal)
 just clippy-provisioning-tests  # type-check the ESP-IDF provisioning unit tests (in verify-idf; they cannot run on host)
@@ -80,6 +80,16 @@ just check-ota-ddi-idf     # type-check the ESP-IDF DDI client, alone and with w
 just clippy-ota-ddi-mqtt-idf  # lint the ESP-IDF DDI runtime with wifi and mqtt (the nudge build); its glue cannot run host tests (in verify-idf)
 just clippy-mqtts-acceptance-idf  # lint the ESP-IDF mqtts:// acceptance images with wifi and mqtt-tls (in verify-idf)
 just test                  # all platform-independent unit tests (no ESP toolchain needed; in verify)
+just test-nvs              # NVS probe, old-log sweep, encryption and ESP-IDF guard host tests (in test)
+just clippy-nvs-pure       # lint juggler's NVS module and the shared provisioning store without std (in verify)
+just check-nvs-pure        # juggler's nvs, nvs-encryption (core only) and provisioning-kv (core + alloc) on riscv32imc (in verify-hal)
+just check-nvs-hal         # the esp-hal NvsPartition on C3, C6, S3 and ESP32, with nvs-encryption where supported (in check-hal); clippy-nvs-hal lints it (in clippy-hal)
+just check-nvs-idf         # the ESP-IDF NVS guard alone, with nvs-encryption and with the bench key (in check-idf); clippy-nvs-idf lints it (in verify-idf)
+just check-no-bench-key    # fail when a publish configuration enables nvs-encryption-bench-key (in verify and every release recipe)
+just nvs-kat               # known-answer check of the NVS encryption against the ESP-IDF v6.1 generator and nvs_tool.py (needs IDF_PYTHON)
+just check-idf-nvs-enc-overlay <key_id>  # build idf_c3_nvs_store with the HMAC NVS encryption overlay in a scratch dir and check its sdkconfig; never flashed
+just check-nvs-enc-image <name>  # fail when the built ESP-IDF sdkconfig of <name> enables NVS encryption (flash, save-image and pi-submit run it); NVS_KEY_BURNT_BOARD=<chip> allows a key-burnt board
+just nvs-bench-keys [dir]  # two throwaway NVS bench keys for one nvs-store-enc check, short hashes only (see bench/c3/nvs-store-enc.toml)
 just build-example <name>  # build a hardware example with auto-detected chip + target
 just ddi-bundle <example> <version>  # build a DDI example with that FIRMWARE_VERSION and write the fleet release bundle (.bin, .bin.sha256, .bin.version, .bin.chip) to tmp/ddi-bundle/
 just build-all-examples [prefix]  # build every tier example (optional name prefix); stops at the first failure unless KEEP_GOING=1

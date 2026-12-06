@@ -72,7 +72,7 @@ use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::gpio::PinDriver;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::hal::task::block_on;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 
 /// Wi-Fi country (`WIFI_COUNTRY`, e.g. `DE`); unset or empty is the world-safe `01` (channels 1-11).
 /// A code the Wi-Fi driver does not support fails the build.
@@ -177,7 +177,7 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     // ── Onboard LED (GPIO 8, active low) ────────────────────────────────
     let mut led = PinDriver::output(peripherals.pins.gpio8)?;
@@ -189,7 +189,7 @@ fn main() -> anyhow::Result<()> {
     let espnow = EspIdfEspNow::init_with_radio_config(
         peripherals.modem,
         sys_loop,
-        Some(nvs),
+        nvs.esp_partition(),
         EspNowConfig::default()
             .with_country(COUNTRY)
             .with_tx_power_quarter_dbm(TX_POWER_QUARTER_DBM),

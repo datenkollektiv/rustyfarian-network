@@ -41,6 +41,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
+use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::{peripherals::Peripherals, task::block_on};
 use esp_idf_svc::mqtt::client::{
     EspAsyncMqttClient, EspAsyncMqttConnection, EventPayload, LwtConfiguration,
@@ -48,13 +49,13 @@ use esp_idf_svc::mqtt::client::{
 };
 use esp_idf_svc::timer::EspTaskTimerService;
 use esp_idf_svc::wifi::{AsyncWifi, ClientConfiguration, Configuration, EspWifi};
-use esp_idf_svc::{eventloop::EspSystemEventLoop, nvs::EspDefaultNvsPartition};
 #[allow(deprecated)]
 use juggler::mqtt::{
     format_broker_url, ConnectionEpoch, EpochToken, MqttConnectionState, SessionPhase,
 };
 use juggler::wifi::{RECONNECT_BACKOFF_BASE_MS, RECONNECT_BACKOFF_MAX_MS};
 use rustyfarian_esp_idf_network::mqtt::DEFAULT_MQTT_TASK_STACK_SIZE;
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 
 #[path = "common/env.rs"]
 mod env;
@@ -101,11 +102,11 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
     let timer_service = EspTaskTimerService::new()?;
 
     let mut wifi = AsyncWifi::wrap(
-        EspWifi::new(peripherals.modem, sys_loop.clone(), Some(nvs))?,
+        EspWifi::new(peripherals.modem, sys_loop.clone(), nvs.esp_partition())?,
         sys_loop,
         timer_service,
     )?;

@@ -959,3 +959,154 @@ fn espnow_scan_public_paths() {
         ScanAction::RestoreTxPower
     ));
 }
+
+#[cfg(feature = "nvs")]
+#[test]
+fn nvs_public_paths() {
+    use juggler::nvs::{
+        check_key_slot, guard_decision, Evidence, HmacKeyId, IdfNvsConfig, ImageFacts,
+        KeySlotRefusal, NvsClass, NvsOpenRefusal, NvsProtection, PreMount, PreMountError,
+        ProbeDecision, ProbeError, ProbeMode, ProbeReport, RequestedReading, Sweep, Unreadable,
+        Unsupported, ACCEPT_BITS, BENCH_PARTITION_LABEL, DEFAULT_PARTITION_LABEL, ENTRIES_PER_PAGE,
+        ENTRY_SIZE, FIRST_ENTRY_OFFSET, KEY_PURPOSE_HMAC_UP, PAGE_SIZE,
+    };
+
+    let _: usize = PAGE_SIZE + ENTRY_SIZE + FIRST_ENTRY_OFFSET + ENTRIES_PER_PAGE;
+    let _: &str = DEFAULT_PARTITION_LABEL;
+    let _: &str = BENCH_PARTITION_LABEL;
+    let _: u32 = ACCEPT_BITS;
+
+    let key_id = HmacKeyId::new(HmacKeyId::MAX).expect("the highest key block is valid");
+    assert_eq!(key_id.index(), HmacKeyId::MAX);
+    assert!(HmacKeyId::new(HmacKeyId::MAX + 1).is_none());
+    assert!(check_key_slot(KEY_PURPOSE_HMAC_UP, true).is_ok());
+    assert!(matches!(
+        check_key_slot(KEY_PURPOSE_HMAC_UP, false),
+        Err(KeySlotRefusal::SoftwareReadable)
+    ));
+
+    let facts = ImageFacts {
+        encryption_built: false,
+        hmac_peripheral: false,
+        idf: Some(IdfNvsConfig::default()),
+    };
+    assert!(guard_decision(NvsProtection::default(), &facts).is_ok());
+    let refused: Result<(), Unsupported> = guard_decision(NvsProtection::HmacKey(key_id), &facts);
+    assert!(refused.is_err());
+    let _: NvsOpenRefusal = NvsOpenRefusal::Unsupported(refused.unwrap_err());
+
+    let _ = ProbeMode::Plaintext;
+    let _: fn(&ProbeReport) -> ProbeDecision = ProbeReport::decision;
+    let _ = (
+        core::mem::size_of::<Evidence>(),
+        core::mem::size_of::<NvsClass>(),
+        core::mem::size_of::<Unreadable>(),
+        core::mem::size_of::<RequestedReading>(),
+        core::mem::size_of::<PreMount>(),
+        core::mem::size_of::<Sweep>(),
+        core::mem::size_of::<ProbeError<()>>(),
+        core::mem::size_of::<PreMountError<()>>(),
+    );
+}
+
+#[cfg(all(feature = "nvs", feature = "mock"))]
+#[test]
+fn nvs_mock_public_paths() {
+    use juggler::nvs::mock::TestFlash;
+    use juggler::nvs::{probe, NvsClass, ProbeMode, PAGE_SIZE};
+
+    let pages = 3;
+    let mut flash = TestFlash::new(pages);
+    let report = probe(
+        &mut flash,
+        0,
+        (pages * PAGE_SIZE) as u32,
+        ProbeMode::Plaintext,
+    )
+    .expect("a blank test flash probes");
+    assert_eq!(report.class, NvsClass::Blank);
+    let _ = juggler::nvs::pre_mount::<TestFlash>;
+}
+
+#[cfg(feature = "nvs-encryption")]
+#[test]
+fn nvs_encryption_public_paths() {
+    use juggler::nvs::{
+        DeriveError, EncryptedFlashError, EncryptedNvsFlash, HmacUpstream, InvalidPartitionOffset,
+        LayerCounters, LayerRefusal, NvsCipher, NvsKeys, HMAC_MESSAGE_EKY, HMAC_MESSAGE_TKY,
+        KEY_SIZE,
+    };
+
+    let _: usize = KEY_SIZE;
+    assert_ne!(HMAC_MESSAGE_EKY, HMAC_MESSAGE_TKY);
+    let _: fn(&NvsKeys) -> NvsCipher = NvsCipher::new;
+    let _ = (
+        core::mem::size_of::<NvsKeys>(),
+        core::mem::size_of::<LayerCounters>(),
+        core::mem::size_of::<LayerRefusal>(),
+        core::mem::size_of::<InvalidPartitionOffset>(),
+        core::mem::size_of::<DeriveError<()>>(),
+        core::mem::size_of::<EncryptedFlashError<()>>(),
+        core::mem::size_of::<EncryptedNvsFlash<()>>(),
+    );
+    fn takes_upstream<H: HmacUpstream>() {}
+    let _ = takes_upstream::<NoHmac>;
+
+    struct NoHmac;
+    impl HmacUpstream for NoHmac {
+        type Error = ();
+        fn hmac_sha256(
+            &mut self,
+            _key_id: juggler::nvs::HmacKeyId,
+            _message: &[u8; 32],
+            _out: &mut [u8; 32],
+        ) -> Result<(), Self::Error> {
+            Err(())
+        }
+    }
+}
+
+#[cfg(feature = "provisioning-kv")]
+#[test]
+fn provisioning_kv_public_paths() {
+    use juggler::provisioning::{KvProvisioningStore, ProvisioningKv};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug)]
+    struct Never;
+    impl core::fmt::Display for Never {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("never")
+        }
+    }
+    impl core::error::Error for Never {}
+
+    #[derive(Default)]
+    struct Map(BTreeMap<String, String>);
+    impl ProvisioningKv for Map {
+        type Error = Never;
+        fn get_u8(&self, key: &str) -> Result<Option<u8>, Never> {
+            Ok(self.0.get(key).and_then(|v| v.parse().ok()))
+        }
+        fn set_u8(&mut self, key: &str, value: u8) -> Result<(), Never> {
+            self.0.insert(key.into(), value.to_string());
+            Ok(())
+        }
+        fn get_str(&self, key: &str) -> Result<Option<String>, Never> {
+            Ok(self.0.get(key).cloned())
+        }
+        fn set_str(&mut self, key: &str, value: &str) -> Result<(), Never> {
+            self.0.insert(key.into(), value.into());
+            Ok(())
+        }
+        fn remove(&mut self, key: &str) -> Result<(), Never> {
+            self.0.remove(key);
+            Ok(())
+        }
+    }
+
+    let mut store = KvProvisioningStore::new(Map::default());
+    assert!(!store.is_provisioned().unwrap());
+    store.erase_all().unwrap();
+    assert!(store.load().unwrap().is_none());
+}
