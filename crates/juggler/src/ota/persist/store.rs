@@ -1,6 +1,27 @@
 //! The record store: all record semantics and write ordering over an [`OtaKv`].
 //!
 //! Rule for every sequence below: one commit per key operation, the listed order IS the crash order, an error stops the sequence with `?`.
+//!
+//! # Interrupted commits across tiers (ADR 029, decision 10)
+//!
+//! A power cut between an NVS entry write and its bitmap update leaves that one commit in doubt: `esp-nvs` (esp-hal) mostly reads the new value, ESP-IDF the old one, and after a tier switch the next boot may run the other tier.
+//! Whichever tier mounts first settles the value, so every sequence must be safe when its last commit reads as either; the commits before it are complete, the ones after it never happened.
+//! A lost commit is therefore the same as a cut right before it, which the crash matrix already covers; `tests/in_doubt.rs` and the `CutLost` fault check it explicitly.
+//!
+//! | Sequence | The commit in doubt | Why its old and its new value are both safe |
+//! |:---------|:--------------------|:--------------------------------------------|
+//! | `next_attempt_id` / `epoch` | `att_epoch`, `att_ctr` | no record carries the new id yet; the floor over `att_ctr`, `att_id`, `rb_id`, `rq_id`, `ddi_att` never reissues a carried one |
+//! | `begin_attempt` | any key up to `att_slot` | the attempt exists only once `att_slot` (written last) lands; before that the leftovers are removed by the next begin or clear |
+//! | `mark_boot_selected` | `att_boot` | the new image runs `AwaitHealthCheck` either way; after a rollback a target slot that turned `Invalid` reports it; with `att_inv = 1` a lost `att_boot` is the window before the switch that `reconcile` already has |
+//! | `mark_activated` | `att_act` | lost: the next boot on the new image marks it again; a rollback reports through `att_boot` or the `Invalid` slot |
+//! | `clear_attempt` / `complete_attempt` / `settle_failed_download` | any key, `att_ver` first | while `att_ver` stands the attempt exists and the next boot repeats the whole sequence; once it is gone the leftovers are hidden and removed later |
+//! | `persist_report` / `report_rollback` | `rb_why`, `rb`, `rb_id`, the DDI 1004 verdict, `rej_ver` | the attempt is cleared last, so the next boot repeats the sequence; `rb_id` is written last and a report without it is adopted |
+//! | `mark_report_delivered` | `rb` = 0 | lost: the report is sent again, deduplicated by its id |
+//! | `note_rollback` / `withdraw_rollback` | `att_why`, `rq_id`, `rq_why`, `rq_from` | the rollback starts only after the call returned; a cut inside it means no rollback happened, and a request without `rq_from` (written last) does not exist |
+//! | `settle_request` | `rb_id`, the request keys | `rq_from` goes first on removal; a pending report without an id takes the request's |
+//! | `refuse_version` / `restore_refusal` | `rej_ver` | the operator rollback starts after the call returned; a rollback report writes its own refusal before the attempt is cleared |
+//! | `repair_corrupt` | one remove, or `rb` = 1 | removals stay detectable and the next call finishes them; `rb` is replaced in one commit |
+//! | DDI record (`ddi.rs`) | any key, `ddi_stage` last | the record exists only once `ddi_stage` lands; lost, the action is offered again or the verdict sent again, deduplicated by the server |
 
 use core::fmt::Write as _;
 
@@ -358,14 +379,6 @@ impl<K: OtaKv> OtaStore<K> {
     /// Returns the backend.
     pub fn into_kv(self) -> K {
         self.kv
-    }
-
-    /// Whether the backend may have lost a record newer than the state it serves ([`OtaKv::newer_record_lost`]).
-    ///
-    /// The records then read cleanly but may be stale: a closed action or a rolled-back version may be forgotten.
-    /// A tier treats it like a repair that dropped records and owes the server a 1005 `records_unreadable` report for the next offered action.
-    pub fn newer_record_lost(&self) -> bool {
-        self.kv.newer_record_lost()
     }
 
     // ---- reads ---------------------------------------------------------

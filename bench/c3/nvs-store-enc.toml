@@ -1,0 +1,27 @@
+# Cross-tier check of the encrypted NVS stores (ADR 029) on the C3 Super Mini: the job of `nvs-store` on the test partition `nvs_enc`
+# of partitions.nvs-enc-bench.csv, encrypted with a throwaway bench key (`NvsProtection::BenchKey`, feature
+# `nvs-encryption-bench-key`): ESP-IDF's own NVS encryption against `esp-nvs` over juggler's encrypting layer. No eFuse, no
+# HMAC; the default `nvs` is never encrypted. Generate the two keys of one run first, `just nvs-bench-keys` (k1 for the check,
+# k2 for the refusal job, short hashes printed, never the keys); every build of the run must take its key from those files.
+# The bench keeps data partitions, so the jobs build on each other: submit them one at a time, in this order:
+#   1. NVS_BENCH_KEY="$(cat tmp/nvs-bench-keys/k1.hex)" NVS_STORE_ERASE_TEST_PARTITION=1 just pi-submit c3 idf_c3_nvs_store_enc --check nvs-store-enc --wait
+#   2. NVS_BENCH_KEY="$(cat tmp/nvs-bench-keys/k1.hex)" just pi-submit c3 hal_c3_nvs_store_enc --check nvs-store-enc --wait
+#   3. NVS_BENCH_KEY="$(cat tmp/nvs-bench-keys/k2.hex)" NVS_STORE_EXPECT=refused just pi-submit c3 hal_c3_nvs_store_enc --check nvs-store-enc --wait
+#   4. NVS_BENCH_KEY="$(cat tmp/nvs-bench-keys/k2.hex)" NVS_STORE_EXPECT=refused just pi-submit c3 idf_c3_nvs_store_enc --check nvs-store-enc --wait
+#   5. NVS_BENCH_KEY="$(cat tmp/nvs-bench-keys/k1.hex)" NVS_STORE_EXPECT=refused-plaintext just pi-submit c3 idf_c3_nvs_store_enc --check nvs-store-enc --wait
+#   6. NVS_BENCH_KEY="$(cat tmp/nvs-bench-keys/k1.hex)" just pi-submit c3 idf_c3_nvs_store_enc --check nvs-store-enc --wait
+# What each job proves: 1 ESP-IDF erases `nvs_enc` (an image on another table overwrites it between checks; only this switch
+# erases, and only that label), opens it with the key and writes (`WROTE`); 2 esp-hal reads the ESP-IDF values and writes
+# new ones (`PASS`); 3 and 4 a second key is refused on both tiers (`PASS REFUSED`); 5 the plaintext reading of `nvs_enc` is
+# refused by the probe, which never mounts (`PASS REFUSED`); 6 ESP-IDF reads the esp-hal values and cleans up (`PASS RESTORED`).
+# Every refusal job hashes `nvs` and `nvs_enc` before and after and fails if either changed; every ESP-IDF job logs
+# `NVSSTORE idf nvs_enc start #..` and `end #..`. Read the verdict and these lines in the log, not only the step result.
+# The images contain the throwaway key of their build, and the bench keeps uploaded images; never reuse these keys.
+examples = ["hal_c3_nvs_store_enc", "idf_c3_nvs_store_enc"]
+
+[[step]]
+say = "Wait for the verdict of this job of the encrypted NVS store check (20 s settle first)"
+expect = 'NVSSTORE (hal|idf) verdict: (WROTE|PASS|PASS RESTORED|PASS REFUSED)'
+reject = 'NVSSTORE (hal|idf) verdict: FAIL|NVSSTORE (hal|idf) error|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 90
+arm = false       # the verdict repeats every 5 s; the open line comes before the step

@@ -14,8 +14,8 @@ categories  = ["embedded", "hardware-support", "no-std"]
 readme = "README.md"
 # The LWT, ESP-NOW coordinator and ESP-NOW peer examples share their application bodies with
 # the ESP-IDF twins (`examples-shared/lwt_app.rs`, `examples-shared/espnow_echo_app.rs`,
-# `examples-shared/espnow_peer_app.rs`), which live outside this package; they are bench-only.
-exclude = ["examples/hal_esp32s3_mqtt_lwt.rs", "examples/hal_esp32_mqtt_lwt.rs", "examples/hal_c3_mqtt_lwt.rs", "examples/hal_c6_espnow_sta_coordinator.rs", "examples/hal_c3_espnow_peer.rs"]
+# `examples-shared/espnow_peer_app.rs`, `examples-shared/nvs_store_app.rs`), which live outside this package; they are bench-only.
+exclude = ["examples/hal_esp32s3_mqtt_lwt.rs", "examples/hal_esp32_mqtt_lwt.rs", "examples/hal_c3_mqtt_lwt.rs", "examples/hal_c6_espnow_sta_coordinator.rs", "examples/hal_c3_espnow_peer.rs", "examples/hal_c3_nvs_store.rs", "examples/hal_c6_nvs_store.rs", "examples/hal_esp32s3_nvs_store.rs", "examples/hal_esp32_nvs_store.rs", "examples/hal_c3_nvs_store_enc.rs", "examples/hal_c6_nvs_store_enc.rs", "examples/hal_esp32s3_nvs_store_enc.rs", "examples/hal_esp32_nvs_store_enc.rs"]
 
 [package.metadata.docs.rs]
 default-target = "riscv32imc-unknown-none-elf"
@@ -95,14 +95,14 @@ ota = [
 ]
 
 # ota-ddi: the DDI (hawkBit DDI v1) OTA client, ADR 027 (ESP-IDF tier parity, ADR 022).
-# Brings the record store's NOR-flash backend (`juggler/ota-flash-kv`) and DNS for the DDI server
+# Brings the NVS partition (`nvs`: the record store lives in its namespace `ota`) and DNS for the DDI server
 # name (`embassy-net/dns`, which also raises the socket budget of the station stack).
 # Pulls serde, serde_json and `alloc`: the firmware provides the global allocator (`wifi` brings `esp-alloc`).
 # `https://` runs over the shared TLS stack (`tls`, ADR 028), so it needs what `tls` needs.
 ota-ddi = [
     "ota",
     "juggler/ota-ddi",
-    "juggler/ota-flash-kv",
+    "nvs",
     "embassy-net?/dns",
     "tls",
 ]
@@ -124,13 +124,14 @@ tls = [
     "dep:rand_core",
 ]
 
-# provisioning: SoftAP captive-portal (always requires wifi + embassy).
-# `esp-storage` is required for the flash credential store on RISC-V targets.
+# provisioning: SoftAP captive-portal (always requires wifi + embassy) and the NVS credential store
+# (`ProvisioningStore`, namespace `rf_prov` of the `nvs` partition, ADR 029).
 provisioning = [
     "wifi",
     "juggler/provisioning",
-    "juggler/flash-store",
-    "dep:esp-storage",
+    "juggler/provisioning-kv",
+    "dep:anyhow",
+    "nvs",
     "embassy",
 ]
 # `wifi` is included because provisioning/session.rs imports crate::wifi::SoftApHandle.
@@ -138,6 +139,26 @@ provisioning = [
 
 # Belt-and-braces compile-time guard: provisioning without wifi must fail.
 # (provisioning already enables wifi above; this catches any future mis-wiring.)
+
+# nvs: the NVS partition (`nvs::NvsPartition`, ADR 029): the standard `nvs` partition in ESP-IDF's NVS
+# format through `esp-nvs` (pinned, no chip features: this crate supplies the flash and the CRC), the
+# shared flash handle (`SharedFlash`), the read-only pre-mount probe and the sweep of the old esp-hal
+# record log. `ota-ddi` and `provisioning` enable it; with `ota` it also brings the `OtaKv` backend
+# (`NvsOtaKv`). `esp-nvs` keeps its page index on the heap: the firmware provides the global allocator.
+nvs = [
+    "juggler/nvs",
+    "dep:esp-nvs",
+    "dep:esp-hal",
+    "dep:esp-storage",
+    "dep:esp-bootloader-esp-idf",
+]
+# nvs-encryption: `NvsProtection::HmacKey`, ESP-IDF v6.1 NVS encryption with keys derived from an HMAC_UP
+# eFuse key by the HMAC peripheral (ESP32-C3, C6, S3; refused on the classic ESP32). Opt-in per image:
+# it adds software AES to the image. The HMAC path is unverified on hardware (ADR 029).
+nvs-encryption = ["nvs", "juggler/nvs-encryption"]
+# Bench only, never for a release image: `NvsProtection::BenchKey` with the throwaway key of
+# `NVS_BENCH_KEY` (build time) on the test partition `nvs_enc`; `just check-no-bench-key` guards releases.
+nvs-encryption-bench-key = ["nvs-encryption", "juggler/nvs-encryption-bench-key"]
 
 # ── Cross-cutting support feature ────────────────────────────────────────────
 
@@ -267,6 +288,10 @@ esp-alloc               = { workspace = true, optional = true }
 esp-bootloader-esp-idf  = { workspace = true, optional = true, features = ["embedded-storage"] }
 # `embedded-storage`: the `NorFlash` impls the provisioning store needs are opt-in since esp-storage 0.10.
 esp-storage             = { workspace = true, optional = true, features = ["critical-section", "embedded-storage"] }
+# The error type of the provisioning store, as on the ESP-IDF tier (ADR 029, E8); built without `std`.
+anyhow                  = { workspace = true, optional = true }
+# The NVS store of `nvs` (ADR 029): no chip features (they need esp-storage below 0.10); this crate supplies flash and CRC.
+esp-nvs                 = { version = "=0.6.3", default-features = false, optional = true }
 
 embedded-hal-bus        = { workspace = true, optional = true }
 
@@ -297,12 +322,16 @@ embassy-time     = { workspace = true }
 embedded-io-async = "0.7"
 # `hal_c3_espnow_peer` gate scenarios join several `send_acked` futures.
 embassy-futures  = { workspace = true }
+# The `nvs` host tests mount it over juggler's test flash.
+esp-nvs = { version = "=0.6.3", default-features = false }
 # Activate juggler sub-features needed by the host-side unit tests embedded in
 # the ota, provisioning, session, and lora module files.  These are unified with the
 # [dependencies] entry so that `cfg(test)` compilation with --no-default-features
 # can reach juggler::ota, juggler::provisioning, juggler::wifi, juggler::mqtt, and
 # juggler::lora without pulling in any chip-specific hardware crate.
-juggler = { workspace = true, default-features = false, features = ["ota", "ota-ddi", "ota-flash-kv", "provisioning", "flash-store", "wifi", "mqtt", "lora", "espnow"] }
+# `nvs` + `mock` bring juggler's test flash for the NVS backend tests. Never add `nvs-encryption-bench-key` here:
+# dev-dependency features unify into every example build.
+juggler = { workspace = true, default-features = false, features = ["ota", "ota-ddi", "provisioning", "provisioning-kv", "nvs", "mock", "wifi", "mqtt", "lora", "espnow"] }
 
 # The examples are the firmware: they carry `esp-println` (console) and `esp-backtrace`
 # (panic handler) themselves. The target triple is the only place that can carry the chip
@@ -365,6 +394,41 @@ required-features = ["wifi", "esp32c3", "rt", "embassy"]
 [[example]]
 name = "hal_c6_connect_async_led"
 required-features = ["wifi", "esp32c6", "rt", "embassy", "ws2812"]
+
+# The esp-hal half of the cross-tier NVS store check (ADR 029, `examples-shared/nvs_store_app.rs`); bench only.
+[[example]]
+name = "hal_c3_nvs_store"
+required-features = ["ota", "provisioning", "esp32c3", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_c6_nvs_store"
+required-features = ["ota", "provisioning", "esp32c6", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_esp32s3_nvs_store"
+required-features = ["ota", "provisioning", "esp32s3", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_esp32_nvs_store"
+required-features = ["ota", "provisioning", "esp32", "rt", "embassy", "unstable"]
+
+# The encrypted twin on the test partition `nvs_enc` with the throwaway bench key (`NVS_BENCH_KEY`); bench only, never a release image.
+[[example]]
+name = "hal_c3_nvs_store_enc"
+required-features = ["ota", "provisioning", "nvs-encryption-bench-key", "esp32c3", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_c6_nvs_store_enc"
+required-features = ["ota", "provisioning", "nvs-encryption-bench-key", "esp32c6", "rt", "embassy", "unstable"]
+
+[[example]]
+name = "hal_esp32s3_nvs_store_enc"
+required-features = ["ota", "provisioning", "nvs-encryption-bench-key", "esp32s3", "rt", "embassy", "unstable"]
+
+# The classic ESP32 twin: an `HmacKey` open that must be refused (`Unsupported::NoHmacPeripheral`), nothing else; bench only.
+[[example]]
+name = "hal_esp32_nvs_store_enc"
+required-features = ["ota", "provisioning", "nvs-encryption", "esp32", "rt", "embassy", "unstable"]
 
 [[example]]
 name = "hal_c3_provision_mqtt"

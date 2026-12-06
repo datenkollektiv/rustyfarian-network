@@ -11,8 +11,8 @@ categories = ["embedded", "hardware-support"]
 readme = "README.md"
 # The LWT, ESP-NOW coordinator and ESP-NOW peer examples share their application bodies with
 # the esp-hal twins (`examples-shared/lwt_app.rs`, `examples-shared/espnow_echo_app.rs`,
-# `examples-shared/espnow_peer_app.rs`), which live outside this package; they are bench-only.
-exclude = ["examples/idf_esp32s3_mqtt_lwt.rs", "examples/idf_c3_espnow_coordinator.rs", "examples/idf_c6_espnow_coordinator.rs", "examples/idf_c3_espnow_peer.rs"]
+# `examples-shared/espnow_peer_app.rs`, `examples-shared/nvs_store_app.rs`), which live outside this package; they are bench-only.
+exclude = ["examples/idf_esp32s3_mqtt_lwt.rs", "examples/idf_c3_espnow_coordinator.rs", "examples/idf_c6_espnow_coordinator.rs", "examples/idf_c3_espnow_peer.rs", "examples/idf_c3_nvs_store.rs", "examples/idf_c6_nvs_store.rs", "examples/idf_esp32s3_nvs_store.rs", "examples/idf_esp32_nvs_store.rs", "examples/idf_c3_nvs_store_enc.rs", "examples/idf_c6_nvs_store_enc.rs", "examples/idf_esp32s3_nvs_store_enc.rs", "examples/idf_esp32_nvs_store_enc.rs"]
 
 [package.metadata.docs.rs]
 default-target = "riscv32imc-esp-espidf"
@@ -30,7 +30,10 @@ remote_component = { name = "espressif/mqtt", version = "^1.0.0" }
 [package.metadata.cargo-machete]
 # False positive: `embuild` is a build-dependency used in build.rs
 # (embuild::espidf::sysenv::output()); cargo-machete does not scan build.rs.
-ignored = ["embuild"]
+# `heapless` is used by the shared example bodies in `examples-shared/` (outside this package, so
+# cargo-machete does not scan them); `embassy-time-queue-utils` is a feature-only dev-dependency
+# (its `generic-queue-16` serves the esp-idf-svc time driver), which no example names.
+ignored = ["embuild", "heapless", "embassy-time-queue-utils"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
@@ -49,6 +52,10 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(esp_idf_esp_tls_skip_server_cert_verify)',
     # `mqtts://` needs esp-mqtt's TLS transport.
     'cfg(esp_idf_mqtt_transport_ssl)',
+    # The NVS guard reads the image's NVS encryption configuration and whether the chip has an HMAC peripheral.
+    'cfg(esp_idf_nvs_encryption)',
+    'cfg(esp_idf_nvs_sec_key_protect_using_hmac)',
+    'cfg(esp_idf_soc_hmac_supported)',
 ] }
 
 [lib]
@@ -59,11 +66,13 @@ embuild.workspace = true
 
 [dependencies]
 # ── Always-on ────────────────────────────────────────────────────────────────
-juggler           = { workspace = true, default-features = false }
-anyhow            = { workspace = true }
+juggler           = { workspace = true, default-features = false, features = ["nvs"] }
+anyhow            = { workspace = true, features = ["std"] }
 log               = { workspace = true }
 esp-idf-svc       = { workspace = true }
 esp-idf-hal       = { workspace = true }
+# The NVS guard probes the partition through the `NorFlash` traits (`juggler::nvs::pre_mount`).
+embedded-storage  = { workspace = true }
 
 # ── Optional — wifi + mqtt ───────────────────────────────────────────────────
 pennant           = { workspace = true, optional = true }
@@ -78,6 +87,10 @@ rand_core         = { version = "0.6", default-features = false, optional = true
 
 # ── Optional — ota + provisioning ────────────────────────────────────────────
 embedded-svc      = { workspace = true, optional = true }
+
+# ── Optional — nvs-encryption ────────────────────────────────────────────────
+# Scrubs the bench key and the derived keys out of ESP-IDF's `nvs_sec_cfg_t`.
+zeroize           = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -122,8 +135,16 @@ ota-ddi = ["ota", "juggler/ota-ddi"]
 # Release images leave it out; the transport logs a WARN once per boot when it is used.
 ota-ddi-insecure-http = ["ota-ddi"]
 
+# nvs-encryption: `nvs::NvsProtection::HmacKey`, ESP-IDF's NVS encryption with the HMAC eFuse key scheme behind the guard of
+# `nvs::NvsPartition::open` (ADR 029). The image also needs `sdkconfig.nvs-enc-hmac.defaults` and the key block; ESP32-C3, C6, S3.
+nvs-encryption = ["juggler/nvs-encryption", "dep:zeroize"]
+
+# nvs-encryption-bench-key: bench only, never in a release image. `nvs::NvsProtection::BenchKey` opens the test partition
+# `nvs_enc` with the throwaway key of `NVS_BENCH_KEY` at build time; `just check-no-bench-key` refuses it in a publish configuration.
+nvs-encryption-bench-key = ["nvs-encryption", "juggler/nvs-encryption-bench-key"]
+
 # provisioning: SoftAP captive portal.
-provisioning = ["wifi", "juggler/provisioning", "juggler/std", "dep:embedded-svc"]
+provisioning = ["wifi", "juggler/provisioning", "juggler/provisioning-kv", "juggler/std", "dep:embedded-svc"]
 
 [dev-dependencies]
 # The LoRa examples are final binaries, so they select the critical-section provider.
@@ -261,3 +282,38 @@ required-features = ["wifi", "mqtt-tls"]
 [[example]]
 name = "idf_esp32s3_mqtts_acceptance"
 required-features = ["wifi", "mqtt-tls"]
+
+# The ESP-IDF half of the cross-tier NVS store check (ADR 029, `examples-shared/nvs_store_app.rs`); bench only.
+[[example]]
+name = "idf_c3_nvs_store"
+required-features = ["ota", "provisioning"]
+
+[[example]]
+name = "idf_c6_nvs_store"
+required-features = ["ota", "provisioning"]
+
+[[example]]
+name = "idf_esp32s3_nvs_store"
+required-features = ["ota", "provisioning"]
+
+[[example]]
+name = "idf_esp32_nvs_store"
+required-features = ["ota", "provisioning"]
+
+# The encrypted twin on the test partition `nvs_enc` with the throwaway bench key (`NVS_BENCH_KEY`); bench only, never a release image.
+[[example]]
+name = "idf_c3_nvs_store_enc"
+required-features = ["ota", "provisioning", "nvs-encryption-bench-key"]
+
+[[example]]
+name = "idf_c6_nvs_store_enc"
+required-features = ["ota", "provisioning", "nvs-encryption-bench-key"]
+
+[[example]]
+name = "idf_esp32s3_nvs_store_enc"
+required-features = ["ota", "provisioning", "nvs-encryption-bench-key"]
+
+# The classic ESP32 twin: an `HmacKey` open that must be refused (`Unsupported::NoHmacPeripheral`), nothing else; bench only.
+[[example]]
+name = "idf_esp32_nvs_store_enc"
+required-features = ["ota", "provisioning", "nvs-encryption"]

@@ -104,6 +104,11 @@ Fix: a firmware that relies on newlib keys adds `CONFIG_LIBC_NEWLIB=y`, or drops
 Seen 2026-11-04 for `xtensa-esp32-espidf` / `xtensa-esp32s3-espidf` at opt-level 3 (eight-argument IDF MQTT `connect_work`); RISC-V built the same code, and a full clean did not help.
 The error names no function; an LLVM machine-IR dump found it.
 Fix: bundle the arguments into a struct; run `just build-xtensa-idf-mqtt` after widening a tier signature.
+A call with many by-value argument words inside a large function trips it too: on 2026-12-06 `DownloadFlow::poll::<NvsOtaKv>` (four parameters, a frame of about 80 bytes) broke every bare-metal S3 DDI image once the esp-hal record store moved to NVS, and only moving its `decide_download_retry(.., Duration, Duration, Option<Duration>)` call into an `#[inline(never)]` helper fixed it.
+The same bug also reports `Incomplete scavenging after 2nd pass`: on 2026-12-06 the first ESP-IDF provisioning image for Xtensa (`idf_esp32s3_nvs_store`, `idf_esp32_nvs_store`) broke in the portal's `GET /` handler, which held the 1.3 KB stored `ProvisioningConfig` by value next to five-argument render calls.
+The fix there was `FormPage::html` (`#[inline(never)]`, arguments bundled) plus `load_stored_boxed`, which keeps the record on the heap.
+To find the function in a library, use `cargo +esp rustc -j 1 --lib` with the same `-- -C llvm-args=-print-before=prologepilog`.
+To find the function, `-C codegen-units=1` hides the crash and the esp toolchain has no `-Z no-parallel-llvm`; run `cargo +esp rustc -j 1 … --example <ex> -- -C llvm-args=-print-before=prologepilog` (one jobserver token serialises LLVM, the 16 codegen units stay) and take the last `# Machine code for function` line before the error.
 
 **`mbedtls-rs-sys` needs a clang with the target's back end for every bare-metal target, RISC-V included, as soon as the feature set differs from its prebuilt libraries.**
 `hook-wall-clock` without `tls-debug` forces the source build; Apple clang then fails in CMake with `No available targets are compatible with triple "riscv32-unknown-unknown"`, and the `espup` toolchain ships only `libclang`, no `clang` binary.
@@ -122,6 +127,10 @@ Fix: count the TLS sessions open at the failure and read the heap minimum before
 **A job-level `env:` in a GitHub workflow cannot read the `runner` context.**
 `ESP_CLANG_INSTALL_DIR: ${{ runner.temp }}/...` makes the whole workflow invalid (`Unknown Variable Access runner`), and a YAML parser does not see it.
 Fix: use a `~` path in the step's `with:`, and run `just act <job>` after every workflow edit.
+
+**`cargo tree -e features` never prints the root package's own features as nodes; only the inverted form `-i <pkg>` lists them.**
+A guard that greps a normal tree for a feature of the package it inspects passes even when that feature is on (`--features` on the command line included).
+Fix: invert on the package itself and on each dependency whose feature matters, as `scripts/check-no-bench-key.sh` does, and test the guard once with the feature enabled.
 
 ---
 
@@ -298,6 +307,7 @@ An OTA check therefore starts from the records and the inactive-slot image of ea
 Fix: none on the client yet; a per-check partition erase is requested from rustyfarian-bench, and `bench/runbook/ddi-tls.md` covers the reruns.
 
 **The esp-hal record store's lost-record finding is acknowledged on delivery, and before the bug 024 fix it came back once per foreign `nvs` sector.**
+This applies to 0.9.x esp-hal images only: 0.10.0 removed `FlashKv` and its finding, and keeps the records in NVS on both tiers (ADR 029).
 
 - After foreign or older records the boot logs `[ota] records: a damaged record may have been newer than the ones in use` or `the OTA records are unreadable; repairing`, and the first offered action is reported 1005 `records_unreadable` without being retrieved.
 - `FlashKv::acknowledge_record_loss` runs on delivery, so a `just ddi-target-reset` before it deletes the action and every later boot reports 1005 again.
@@ -316,6 +326,15 @@ Fix: the `mqtts-squeeze` relay (`scripts/tcp-squeeze-relay.py`) varies the stall
 **After a remote job the board keeps running its image, and a DDI image keeps polling under its controller id.**
 An assignment made before the next job is flashed goes to the old image, which installs or refuses it outside the check (1007 `previously_rolled_back` from a stale `rej_ver`), and the check times out on endless `DDI poll answered: Ok` lines.
 Fix: reset the target, submit, and assign only after the new image logs `[app] nudge topic … registered`; a version refused `previously_rolled_back` stays refused on that board until another version passes, so raise the version.
+
+**Before each flash the bench detects boards by resetting them, so every board briefly reruns its last image.**
+An image that writes flash at boot writes again before the new job starts: a single write job logged `idf_gen=Some(2)` (2026-12-06, NVS encryption round).
+The 20 s wait alone is not enough: on 2026-12-07 the S3 carried step 1 of an ESP-IDF `nvs-store` image, most likely written by the rerun of the previous check's last (restoring) image before the next check's flash.
+Fix: images in an order-dependent check wait about 20 s before touching flash, and every board's last image in a sequence is read-only (`nvs-store` ends on its read-only `clean` job, which fails on leftover bookkeeping).
+
+**An image on the default partition table puts its app at `0x10000`, over any test data partition between `0x10000` and the app's end.**
+A test partition at `0x12000` survives only between jobs that share its table; after any other job its first reader finds app code.
+Fix: a check that keeps data in such a partition starts with a job that refuses or erases foreign content.
 
 ---
 
@@ -523,7 +542,7 @@ Fix: `request.into_response(200, Some("OK"), &headers)` with `Cache-Control: no-
 **`juggler::wifi::validate_password` only checks the maximum; a 1–7 byte password was accepted although WPA2-Personal needs ≥ 8.**
 `validate_wifi_password` returns `TooShort { min: 8 }` for non-empty short values, and the form sets `minlength="8"` (empty still means open network).
 
-**`ProvisioningStore::open`'s `total_bytes` is the region size at `base_offset` — see its rustdoc.**
+**`ProvisioningStore::open`'s `total_bytes` was the region size at `base_offset` (the esp-hal TLV store, removed in 0.10.0, ADR 029).**
 Host tests at offsets 0/4096 hid the old check until `0x300000` panicked `OffsetOutOfBounds { end: 3153920, limit: 8192 }` on hardware; guard: `store_open_accepts_region_at_high_offset_within_capacity`.
 
 **esp-storage 0.10 `read` rejects lengths not a multiple of `READ_SIZE` (4 B), so a committed record never read back on hardware.**
@@ -535,6 +554,38 @@ Each matches its own BSSID; do not make the hal side mimic ESP-IDF.
 
 **An IDF device reopening the portal every boot can be a `POST /save` stack overflow, not a lost record — see rustdoc of `HTTPD_STACK_SIZE`.**
 Measure frames from ELF prologues (`llvm-objdump -d`, `addi sp, sp, -N`); the panic's stack dump printed the form, Wi-Fi password included, so a pasted httpd panic is a credential leak.
+
+---
+
+## NVS Across Tiers (`esp-nvs`, ESP-IDF NVS encryption)
+
+**`esp-nvs` 0.6.3 reads and writes the ESP-IDF `nvs` partition interoperably from bare metal; use it without its chip features.**
+Its chip features need `esp-storage` below 0.10, so the caller supplies its own `NorFlash` and `esp_nvs::platform::software_crc32`.
+On the remote bench C3, C6 and S3 passed in both directions (2026-12-05/06), on the S3 beside ESP-IDF's Wi-Fi and PHY namespaces; opening took about 1 KB of heap.
+See ADR 029.
+
+**ESP-IDF v6.1 `nvs_tool.py -i` exits 0 even when its integrity check prints problems.**
+A check that trusts the exit code passes images with bad CRCs.
+Fix: judge the tool's output text, never its exit code.
+
+**Opening `esp-nvs` with the wrong NVS encryption key or the wrong mode returns `Ok` and marks every WRITTEN entry erased.**
+ESP-IDF's NVS does the same at page load: entries failing the item CRC are erased.
+Fix: run a read-only probe with the real keys before either tier mounts the partition (ADR 029 decision 6).
+
+**A board that ran an esp-hal DDI image before 0.10.0 may carry the old `FlashKv` record log in `nvs`; `esp-nvs` and ESP-IDF do not reclaim it, the 0.10.0 open sweeps it.**
+On the C6, `esp-nvs` counted 4 of 6 pages as corrupted and worked only in the rest; a rerun with plain NOR writes found the same pages, so the log is the likely cause, not a proven one.
+Since 0.10.0 the first `NvsPartition::open` on either tier erases positively recognised old-log sectors, beside a valid NVS page or when every non-blank sector is old log.
+Fix: a partition whose sweep stays `Sweep::Deferred` (a foreign or torn sector beside the log) needs `nvs` erased once.
+
+**A page-level "mixed" refusal (WRITTEN entries with zero probe hits beside accepted evidence) refuses the right key or mode.**
+Real `esp-nvs` power cuts leave pages holding only orphan payload entries of a torn blob, which give zero hits in either reading.
+Those entries always follow the erased (often purged) header of their item, so the probe does not count a miss that continues a run after an erased entry, bounded by that entry's span when it still verifies.
+Fix: refuse `Unreadable::Mixed` only on a stray miss; a page of the other reading whose every run follows an erased entry stays a residual risk (ADR 029).
+
+**`FlashStorage::write` and `::read` in `esp-storage` 0.10 are inherent methods that shadow the `NorFlash` trait: `write` reads, erases and rewrites the whole 4 KB sector.**
+A wrapper whose trait impl calls `self.0.write(..)` therefore never does a NOR write: `0xFF` padding overwrites programmed bytes, every write costs a sector erase, and a counter in the wrapper still shows zero erases.
+The NOR path is `write_nor` / `read_nor`, which the trait methods call.
+Fix: call `NorFlash::write(&mut self.0, ..)` and `ReadNorFlash::read(&mut self.0, ..)` explicitly, as `SharedFlash` in `src/flash.rs` of the hal crate does.
 
 ---
 

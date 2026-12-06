@@ -19,7 +19,9 @@ rustyfarian-esp-idf-network = { path = "crates/rustyfarian-esp-idf-network" }
 rustyfarian-esp-hal-network = { path = "crates/rustyfarian-esp-hal-network", default-features = false }
 
 # External dependencies
-anyhow = "1.0"
+# `default-features = false`: juggler's provisioning store is `no_std` + `alloc` (ADR 029, E8);
+# `std` is enabled by juggler's `std` feature and by the ESP-IDF crate.
+anyhow = { version = "1.0", default-features = false }
 log = "0.4"
 nb = "1"
 rand_core = { version = "0.6", default-features = false }

@@ -23,6 +23,8 @@ Domain and chip features are **independently opt-in**; `default = []` means you 
 | `ota`          | OTA boot-slot control (mark valid, roll back)             | Yes                | Downloads need `ota-ddi`.                             |
 | `ota-ddi`      | DDI (hawkBit DDI v1) OTA client (ADR 027)                 | Yes                | Build tools below; `https://` over Mbed TLS (ADR 028). |
 | `provisioning` | Async SoftAP captive-portal provisioning                  | Yes                | Requires `wifi` + `embassy`; NVS storage (RISC-V).    |
+| `nvs`          | `nvs::NvsPartition` over `esp-nvs` (ADR 029)              | No                 | Implied by `ota-ddi` and `provisioning`.              |
+| `nvs-encryption` | `NvsProtection::HmacKey` (ESP-IDF NVS encryption)       | No                 | `esp32c3`, `esp32c6`, `esp32s3`; unverified on hardware. |
 
 - `mqtt-tls` needs esp-clang, like `ota-ddi`; see [HTTPS and `mqtts://`](#https-and-mqtts).
 - `ota-ddi`: `http://` needs `ota-ddi-insecure-http`.
@@ -244,28 +246,27 @@ The receive queue of `esp-radio` holds 10 frames and drops the oldest, and frame
 ## Example: Async SoftAP + Provisioning
 
 Condensed from `examples/hal_c6_provision_mqtt.rs`.
-`ProvisioningBuilder::start` brings the SoftAP up itself from `PortalConfig` (SSID `{prefix}-{MAC}` or `ssid_override`, channel, password) and spawns the DHCP, DNS and HTTP tasks; the credential store lives in a dedicated flash partition.
+`ProvisioningBuilder::start` brings the SoftAP up itself from `PortalConfig` (SSID `{prefix}-{MAC}` or `ssid_override`, channel, password) and spawns the DHCP, DNS and HTTP tasks.
+The credential store is the namespace `rf_prov` of the standard `nvs` partition, the same record the ESP-IDF tier reads (ADR 029); open the partition after the heap, because `esp-nvs` keeps its page index there.
 The library never reboots or erases on its own; the host acts on the `ProvisioningOutcome`.
-`FLASH_PARTITION_OFFSET` below is a placeholder that falls inside the `factory` app partition of espflash's default 4 MiB table; give the store its own 4 KiB-aligned `data` partition in `partitions.csv` and point the offset there.
 
 ```rust
 use embassy_executor::Spawner;
+use rustyfarian_esp_hal_network::nvs::{NvsHardware, NvsPartition, NvsProtection, SharedFlash};
 use rustyfarian_esp_hal_network::provisioning::{
     DeviceName, PortalConfig, PortalDefaults, ProvisioningBuilder, ProvisioningOutcome,
     ProvisioningStore, SchemaProfile,
 };
-
-const FLASH_PARTITION_OFFSET: u32 = 0x300000;
-const FLASH_PARTITION_SIZE: u32 = 8192;
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default());
     esp_alloc::heap_allocator!(size: 72 * 1024);
 
-    let flash = esp_storage::FlashStorage::new(peripherals.FLASH);
-    let store = ProvisioningStore::open(flash, FLASH_PARTITION_OFFSET, FLASH_PARTITION_SIZE)
-        .expect("provisioning store open");
+    let flash = SharedFlash::new(peripherals.FLASH).expect("shared flash");
+    let nvs = NvsPartition::open(NvsHardware::new(flash), NvsProtection::Plaintext)
+        .expect("NVS partition open");
+    let store = ProvisioningStore::open(&nvs).expect("provisioning store open");
 
     let rng = esp_hal::rng::Rng::new();
 
@@ -286,7 +287,7 @@ async fn main(spawner: Spawner) {
             peripherals.TIMG0,
             peripherals.FROM_CPU_INTR0,
             peripherals.WIFI,
-            store,
+            &nvs,
             rng,
         )
         .expect("provisioning start");
@@ -303,7 +304,7 @@ async fn main(spawner: Spawner) {
 
 The already-provisioned boot path must not `.await` before Wi-Fi is up when it builds its config with `with_peripherals` / `with_ap_peripherals`: `esp_rtos::start` runs inside `init_async` / `init_softap_async`, and the executor panics on its first park without it.
 A firmware that calls `esp_rtos::start` itself in `main` may await freely and passes only `WIFI` through `with_wifi_scheduler_running` / `with_ap_wifi_scheduler_running`.
-With the scheduler started in `main`, the portal is started with `ProvisioningBuilder::start_scheduler_running(spawner, peripherals.WIFI, store, rng)`, as `examples/hal_c3_provision_mqtt.rs` does.
+With the scheduler started in `main`, the portal is started with `ProvisioningBuilder::start_scheduler_running(spawner, peripherals.WIFI, &nvs, rng)`, as `examples/hal_c3_provision_mqtt.rs` does.
 The full example shows the `is_provisioned()` branch, the `on_event` hook, and the build-time-seeded `PortalDefaults`.
 
 ## Tier capability differences
@@ -351,7 +352,7 @@ Design detail: [Wi-Fi suspend, resume and deep sleep](https://github.com/datenko
 - ESP-NOW `try_recv`: on IDF, a frame taken there is not seen by `receive`.
 - DDI setup: IDF runs worker threads, and its records are in NVS.
 - DDI setup: HAL `DdiRunner` is for a firmware task.
-- DDI setup: HAL records are in the `nvs` data partition.
+- DDI setup: both tiers keep the records in NVS namespace `ota` of the `nvs` partition and open them with `open_records(&nvs)` (ADR 029).
 - DDI gaps: without a wall clock, HAL feedback has no timestamps, and `Retry-After` dates are ignored.
 
 ## Integration with juggler

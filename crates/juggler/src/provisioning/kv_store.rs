@@ -4,14 +4,25 @@
 //! namespace — key names, read and write order, the torn-write guard and the
 //! v1 → v2 profile migration — as pure code over the key-level
 //! [`ProvisioningKv`] trait, so the on-flash layout is host-tested.
-//! A platform crate supplies only the backend; on ESP-IDF that is the NVS
-//! namespace [`NVS_NAMESPACE`], wrapped by
-//! `rustyfarian_esp_idf_network::provisioning::ProvisioningStore`.
+//! A platform crate supplies only the backend: the NVS namespace
+//! [`NVS_NAMESPACE`] of the standard `nvs` partition on both tiers (ADR 029),
+//! wrapped by each tier's `provisioning::ProvisioningStore::open(&nvs)`.
+//! ESP-IDF's own NVS backs it on the ESP-IDF tier, `esp-nvs` on the esp-hal
+//! tier, so the layout below is a cross-tier contract: a record one tier
+//! saved is the record the other tier loads after a tier switch.
 //!
-//! # Plaintext storage
+//! # Plaintext or encrypted storage
 //!
-//! Values are stored in plaintext. Flash / NVS encryption is a partition
-//! concern owned by the host firmware, not this crate.
+//! This store writes plain values; the tier's `NvsPartition` decides whether
+//! they reach flash in plaintext (`NvsProtection::Plaintext`, the default) or
+//! with ESP-IDF's NVS encryption (`NvsProtection::HmacKey`, opt-in per image).
+//!
+//! # Save is not atomic
+//!
+//! [`save`](KvProvisioningStore::save) over an existing record replaces the
+//! fields one commit at a time while `schema_ver` stays set, so a power cut
+//! can leave a readable record that mixes old and new fields (for example a
+//! new SSID with the old password). The record stays readable on both tiers.
 //!
 //! # Layout
 //!
@@ -52,6 +63,10 @@
 //! `profile` key absent) is read as
 //! [`SchemaProfile::LorawanFieldDevice`],
 //! so downstream LoRaWAN devices provisioned under v1 are never re-provisioned.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use anyhow::Context as _;
 
@@ -100,6 +115,12 @@ const KEY_OTA_URL: &str = "ota_url";
 const KEY_DEV_NAME: &str = "dev_name";
 /// Comma-joined index of the extra-field names currently stored.
 const KEY_EXTRAS_IDX: &str = "extras_idx";
+/// Comma-joined names of the extras a save in progress may write or leave
+/// behind (the previous and the new set); written before the first extra and
+/// removed when the save finishes, so [`KvProvisioningStore::erase_all`] finds
+/// every extra an interrupted save left. [`KvProvisioningStore::load`] never
+/// reads it.
+const KEY_EXTRAS_GC: &str = "extras_gc";
 /// Portal-fallback credential-failure counter (`u8`, library-owned).
 const KEY_FAIL_CRED: &str = "wifi_fail_cred";
 /// Portal-fallback network-absent counter (`u8`, library-owned).
@@ -154,15 +175,17 @@ const EXTRAS_IDX_MAX: usize = 256;
 ///   (a backend may report a key of another type as `None`); a backend
 ///   failure is `Err`;
 /// - `remove` of an absent key is `Ok`;
-/// - `set_*` of an existing key replaces its value; a failed `set_str` may
-///   leave the key absent (ESP-IDF erases a string key before rewriting it);
+/// - `set_*` of an existing key replaces its value atomically: an interrupted
+///   or failed write leaves the old value or the new one, never an absent key
+///   (ESP-IDF's `nvs_set_str` and `esp-nvs` both write the new entry before
+///   erasing the old one; `EspNvs::set_str` erases first and must not be used);
 /// - `get_str` returns the whole stored value; for a portal-validated config
 ///   the longest is the OTA URL (at most 128 bytes).
 ///
 /// Reads take `&self`, writes `&mut self`; the owner serialises access.
 pub trait ProvisioningKv {
     /// The backend's error, chained into the store's `anyhow` errors.
-    type Error: std::error::Error + Send + Sync + 'static;
+    type Error: core::error::Error + Send + Sync + 'static;
 
     /// Reads a `u8`.
     fn get_u8(&self, key: &str) -> Result<Option<u8>, Self::Error>;
@@ -200,6 +223,12 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
     #[cfg(test)]
     pub(crate) fn kv(&self) -> &K {
         &self.kv
+    }
+
+    /// The backend, for host tests that change its fault plan between calls.
+    #[cfg(test)]
+    pub(crate) fn kv_mut(&mut self) -> &mut K {
+        &mut self.kv
     }
 
     /// Experimental: API may change before 1.0.
@@ -375,10 +404,18 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
     /// `profile` and `schema_ver` writes): the counts described the previous
     /// config.
     ///
+    /// Every extra the save may write or leave behind is first recorded in an
+    /// inventory key (`extras_gc`), removed when the save finishes, so an
+    /// interrupted save leaves no extra [`erase_all`](Self::erase_all) cannot
+    /// find. Removing a stale extra, a cleared optional MQTT key or the other
+    /// profile's group is part of the commit: a failure fails the save, and a
+    /// retry finishes it.
+    ///
     /// # Errors
     ///
-    /// Returns `Err` on a backend write error, an extras index longer than
-    /// 256 bytes, or a config whose active profile group is missing.
+    /// Returns `Err` on a backend read, write or removal error, an extras index
+    /// longer than 256 bytes, or a config whose active profile group is
+    /// missing.
     pub fn save(&mut self, config: &ProvisioningConfig) -> anyhow::Result<()> {
         let profile = config.profile();
         log::info!(
@@ -392,24 +429,20 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
         // can remove keys this commit no longer references. Without this,
         // shrinking the extras set would leak stale `x_*` values into NVS —
         // invisible to `load()` (which trusts the index) but still occupying
-        // flash and retaining whatever value was last written.
-        let previous_extras = self.extra_names().unwrap_or_default();
-
-        self.set_str(KEY_WIFI_SSID, config.wifi_ssid())?;
-        self.set_str(KEY_WIFI_PASS, config.wifi_password())?;
-        self.set_str(KEY_OTA_URL, config.ota_url().unwrap_or(""))?;
-        self.set_str(KEY_DEV_NAME, config.device_name())?;
-
-        self.write_profile_group(config)?;
-
-        let mut index = String::new();
-        for (i, extra) in config.extras().iter().enumerate() {
-            if i > 0 {
-                index.push(',');
-            }
-            index.push_str(extra.key.as_str());
-            self.set_str(&extra_key(extra.key.as_str()), extra.value.as_str())?;
+        // flash and retaining whatever value was last written. A read error
+        // fails the save: guessing "no extras" would lose track of them.
+        // The index and the inventory join names with commas, so a name with a
+        // comma would split into two on erase and leave its own key behind.
+        if config.extras().iter().any(|e| e.key.contains(',')) {
+            anyhow::bail!("an extra field name contains a comma");
         }
+        let previous_extras = self.extra_names()?;
+        let new_extras: Vec<String> = config
+            .extras()
+            .iter()
+            .map(|e| e.key.as_str().to_string())
+            .collect();
+        let index = new_extras.join(",");
         if index.len() > EXTRAS_IDX_MAX {
             anyhow::bail!(
                 "extras index too large ({} bytes, max {})",
@@ -418,26 +451,68 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
             );
         }
 
-        for name in &previous_extras {
-            let still_present = config
-                .extras()
-                .iter()
-                .any(|e| e.key.as_str() == name.as_str());
-            if !still_present {
-                let key = extra_key(name);
-                // Best-effort cleanup — we do not fail the commit on a removal
-                // error because the new state (canonical keys + new index) is
-                // already valid. But the whole point of this loop is to
-                // prevent stale retention, so a removal failure means we did
-                // not achieve that intent; surface it at `warn` so the
-                // operator can investigate (NVS exhaustion, hardware fault).
-                if let Err(e) = self.kv.remove(&key) {
-                    log::warn!("failed to remove stale extra '{key}': {e:?}");
-                }
+        // Extras left by an earlier interrupted save and named by neither
+        // index: remove them first, while the old inventory still lists them,
+        // so the inventory written next stays within the per-key read limit.
+        let stored_inventory = self.read_str(KEY_EXTRAS_GC)?.unwrap_or_default();
+        for name in candidate_names(&stored_inventory) {
+            if !previous_extras.contains(&name) && !new_extras.contains(&name) {
+                self.remove_key(&extra_key(&name))?;
+            }
+        }
+
+        // The durable inventory of every extra this save may write or leave
+        // behind, written before the first extra: a power cut at any later
+        // write leaves no `x_*` key that `erase_all` cannot find.
+        let mut inventory = previous_extras.clone();
+        for name in &new_extras {
+            if !inventory.contains(name) {
+                inventory.push(name.clone());
+            }
+        }
+        if inventory.is_empty() {
+            self.remove_key(KEY_EXTRAS_GC)?;
+        } else {
+            let joined = inventory.join(",");
+            if joined.len() > EXTRAS_IDX_MAX {
+                anyhow::bail!(
+                    "extras inventory too large ({} bytes, max {})",
+                    joined.len(),
+                    EXTRAS_IDX_MAX
+                );
+            }
+            // An unchanged inventory (a retry of the same save) is not
+            // rewritten, so a retry never puts the only list of an
+            // interrupted save's extras at risk.
+            if joined != stored_inventory {
+                self.set_str(KEY_EXTRAS_GC, &joined)?;
+            }
+        }
+
+        self.set_str(KEY_WIFI_SSID, config.wifi_ssid())?;
+        self.set_str(KEY_WIFI_PASS, config.wifi_password())?;
+        self.set_str(KEY_OTA_URL, config.ota_url().unwrap_or(""))?;
+        self.set_str(KEY_DEV_NAME, config.device_name())?;
+
+        self.write_profile_group(config)?;
+
+        for extra in config.extras() {
+            self.set_str(&extra_key(extra.key.as_str()), extra.value.as_str())?;
+        }
+
+        // A stale extra can hold a credential (`ddi_token`), so a removal
+        // failure fails the save; the inventory still lists it for a retry.
+        // Every name the old index may stand for, so an extra a pre-0.10.0
+        // firmware stored under a comma name is removed too.
+        let previous_index = previous_extras.join(",");
+        for name in candidate_names(&previous_index) {
+            if !new_extras.contains(&name) {
+                self.remove_key(&extra_key(&name))?;
             }
         }
 
         self.set_str(KEY_EXTRAS_IDX, &index)?;
+        self.remove_key(KEY_EXTRAS_GC)?;
 
         // A full commit replaces the Wi-Fi pair too, so an unfinished Wi-Fi
         // replacement must not shadow it afterwards; the journal stays until
@@ -479,7 +554,7 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
                 self.set_str(KEY_DEV_EUI, lora.dev_eui_hex())?;
                 self.set_str(KEY_JOIN_EUI, lora.join_eui_hex())?;
                 self.set_str(KEY_APP_KEY, lora.app_key_hex())?;
-                self.remove_mqtt_keys();
+                self.remove_mqtt_keys()?;
             }
             SchemaProfile::WifiMqttDevice => {
                 let mqtt = config
@@ -493,7 +568,7 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
                 self.set_or_remove(KEY_MQTT_USER, mqtt.username())?;
                 self.set_or_remove(KEY_MQTT_PASS, mqtt.password())?;
                 self.set_or_remove(KEY_MQTT_CLIENT, mqtt.client_id())?;
-                self.remove_lora_keys();
+                self.remove_lora_keys()?;
             }
         }
         Ok(())
@@ -504,24 +579,24 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
     fn set_or_remove(&mut self, key: &str, value: Option<&str>) -> anyhow::Result<()> {
         match value {
             Some(v) => self.set_str(key, v),
-            None => {
-                let _ = self.kv.remove(key);
-                Ok(())
-            }
+            None => self.remove_key(key),
         }
     }
 
-    /// Removes the LoRaWAN group keys (best-effort), used when committing a
-    /// `WifiMqttDevice` record over a previous LoRaWAN one.
-    fn remove_lora_keys(&mut self) {
+    /// Removes the LoRaWAN group keys, used when committing a
+    /// `WifiMqttDevice` record over a previous LoRaWAN one; a failure fails the
+    /// save, since the group holds the AppKey.
+    fn remove_lora_keys(&mut self) -> anyhow::Result<()> {
         for key in [KEY_DEV_EUI, KEY_JOIN_EUI, KEY_APP_KEY] {
-            let _ = self.kv.remove(key);
+            self.remove_key(key)?;
         }
+        Ok(())
     }
 
-    /// Removes the MQTT group keys (best-effort), used when committing a
-    /// `LorawanFieldDevice` record over a previous `WifiMqttDevice` one.
-    fn remove_mqtt_keys(&mut self) {
+    /// Removes the MQTT group keys, used when committing a
+    /// `LorawanFieldDevice` record over a previous `WifiMqttDevice` one; a
+    /// failure fails the save, since the group holds the MQTT password.
+    fn remove_mqtt_keys(&mut self) -> anyhow::Result<()> {
         for key in [
             KEY_MQTT_HOST,
             KEY_MQTT_PORT,
@@ -529,8 +604,9 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
             KEY_MQTT_PASS,
             KEY_MQTT_CLIENT,
         ] {
-            let _ = self.kv.remove(key);
+            self.remove_key(key)?;
         }
+        Ok(())
     }
 
     /// Experimental: API may change before 1.0.
@@ -545,23 +621,47 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
     /// discriminator and both profiles' group keys, so the reset is complete
     /// regardless of which profile the device was provisioned under.
     ///
+    /// Extras named by the inventory of an interrupted save are removed too,
+    /// and so is an extra that firmware before 0.10.0 stored under a name with
+    /// a comma: every contiguous run of the listed names is tried.
+    /// The index stays until every extra it names is removed, so a retry
+    /// after a failure finds and removes the rest; removing an absent key
+    /// succeeds, so a retry repeats the finished steps harmlessly.
+    ///
     /// # Errors
     ///
-    /// Never returns `Err` today: every removal is best-effort. The `Result`
-    /// is kept so a stricter erase needs no signature change.
+    /// Returns `Err` on the first removal or read that fails; the erase is
+    /// then incomplete and the caller retries it. When the error came from
+    /// removing `schema_ver`, the record may still read as provisioned.
     pub fn erase_all(&mut self) -> anyhow::Result<()> {
-        let _ = self.kv.remove(KEY_SCHEMA_VER);
+        self.remove_key(KEY_SCHEMA_VER)?;
 
-        for name in self.extra_names().unwrap_or_default() {
-            let _ = self.kv.remove(&extra_key(&name));
+        // Every name the index and the inventory may stand for, so an extra
+        // a pre-0.10.0 firmware stored under a comma name is removed too.
+        let mut names = candidate_names(&self.read_str(KEY_EXTRAS_IDX)?.unwrap_or_default());
+        for name in candidate_names(&self.read_str(KEY_EXTRAS_GC)?.unwrap_or_default()) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
         }
-        let _ = self.kv.remove(KEY_EXTRAS_IDX);
+        for name in &names {
+            self.remove_key(&extra_key(name))?;
+        }
+        self.remove_key(KEY_EXTRAS_IDX)?;
+        self.remove_key(KEY_EXTRAS_GC)?;
 
         for key in CANONICAL_KEYS {
-            let _ = self.kv.remove(key);
+            self.remove_key(key)?;
         }
 
         Ok(())
+    }
+
+    /// Removes `key`, naming the key (never a value) in the error.
+    fn remove_key(&mut self, key: &str) -> anyhow::Result<()> {
+        self.kv
+            .remove(key)
+            .with_context(|| format!("failed to remove NVS key '{key}'"))
     }
 
     /// Experimental: API may change before 1.0.
@@ -738,10 +838,12 @@ impl<K: ProvisioningKv> KvProvisioningStore<K> {
 
     /// Reads the comma-joined extras index into owned names.
     fn extra_names(&self) -> anyhow::Result<Vec<String>> {
-        match self.read_str(KEY_EXTRAS_IDX)? {
-            Some(idx) if !idx.is_empty() => Ok(idx.split(',').map(|s| s.to_string()).collect()),
-            _ => Ok(Vec::new()),
-        }
+        self.names_in(KEY_EXTRAS_IDX)
+    }
+
+    /// Reads a comma-joined name list (the extras index or the inventory).
+    fn names_in(&self, key: &str) -> anyhow::Result<Vec<String>> {
+        Ok(split_names(&self.read_str(key)?.unwrap_or_default()))
     }
 }
 
@@ -759,6 +861,40 @@ where
 }
 
 /// Builds the prefixed NVS key for an extra field name.
+/// Every name a comma-joined list may stand for: each contiguous run of its
+/// parts, joined again, that fits an extra name.
+///
+/// Firmware before 0.10.0 accepted an extra name with a comma (`room,floor`)
+/// and stored it as `x_room,floor` under the index `room,floor`, which reads
+/// back as two names. The original name is always a contiguous run of the
+/// parts, so removing every candidate reaches it; removing an absent key
+/// succeeds, so the extra candidates cost nothing.
+fn candidate_names(list: &str) -> Vec<String> {
+    let parts = split_names(list);
+    let mut names: Vec<String> = Vec::new();
+    for start in 0..parts.len() {
+        for end in start + 1..=parts.len() {
+            let name = parts[start..end].join(",");
+            if name.len() > crate::provisioning::EXTRA_KEY_MAX_LEN {
+                break;
+            }
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// Splits a comma-joined name list; an empty list has no names.
+fn split_names(list: &str) -> Vec<String> {
+    if list.is_empty() {
+        Vec::new()
+    } else {
+        list.split(',').map(|s| s.to_string()).collect()
+    }
+}
+
 fn extra_key(name: &str) -> String {
     format!("x_{name}")
 }
@@ -767,7 +903,8 @@ fn extra_key(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_support::test_psk;
-    use std::collections::BTreeMap;
+    use alloc::borrow::ToOwned;
+    use alloc::collections::BTreeMap;
 
     /// A stored value: NVS keeps `u8` and string entries apart.
     #[derive(Clone, PartialEq, Eq)]
@@ -1070,7 +1207,7 @@ mod tests {
     fn reserved_keys_fit_the_nvs_key_limit() {
         for key in CANONICAL_KEYS
             .iter()
-            .chain(&[KEY_SCHEMA_VER, KEY_EXTRAS_IDX])
+            .chain(&[KEY_SCHEMA_VER, KEY_EXTRAS_IDX, KEY_EXTRAS_GC])
         {
             assert!(key.len() <= 15, "{key}");
         }
@@ -1202,7 +1339,7 @@ mod tests {
         }
     }
 
-    impl std::error::Error for WriteFault {}
+    impl core::error::Error for WriteFault {}
 
     /// A [`MemKv`] whose write number `fail_at` fails, counting `set_*` and
     /// `remove` calls from one; `0` never fails.
@@ -1264,6 +1401,317 @@ mod tests {
             self.inner.remove(key).unwrap();
             Ok(())
         }
+    }
+
+    /// An erase that fails at any of its removals reports `Err`, and a retry
+    /// with a healthy backend finishes it: the extras index stays until every
+    /// extra it names is gone, so no indexed value is left behind.
+    #[test]
+    fn a_failed_erase_reports_err_and_a_retry_finishes_it() {
+        let mut failing_steps = 0;
+        for fail_at in 1..=CANONICAL_KEYS.len() + 8 {
+            let mut store = KvProvisioningStore::new(FlakyKv::new(record_0_6_wifi_mqtt(), fail_at));
+            let first = store.erase_all();
+            if first.is_ok() {
+                continue;
+            }
+            failing_steps += 1;
+            if fail_at == 1 {
+                assert!(
+                    store.is_provisioned().unwrap(),
+                    "a failed schema_ver removal leaves the record provisioned"
+                );
+            }
+            if !store.kv().inner.map.contains_key("extras_idx") {
+                assert!(
+                    !store.kv().inner.map.keys().any(|k| k.starts_with("x_")),
+                    "write {fail_at}: an extra outlived its index"
+                );
+            }
+            store.kv_mut().fail_at = 0;
+            store.erase_all().unwrap();
+            assert!(!store.is_provisioned().unwrap(), "write {fail_at}");
+            let left: Vec<&String> = store.kv().inner.map.keys().collect();
+            assert!(left.is_empty(), "write {fail_at}: left behind {left:?}");
+        }
+        assert!(
+            failing_steps > CANONICAL_KEYS.len(),
+            "every removal was exercised"
+        );
+    }
+
+    /// A WifiMqttDevice config without MQTT credentials and with a DDI token
+    /// extra, saved over the 0.6 record: it clears `mqtt_user`, `mqtt_pass`
+    /// and `mqtt_client`, drops the `site` and `room` extras and adds the token.
+    fn cleared_credentials_config() -> ProvisioningConfig {
+        let mqtt = MqttFields::from_storage_parts(
+            "broker.local".try_into().unwrap(),
+            8883,
+            None,
+            None,
+            None,
+        );
+        ProvisioningConfig::from_storage_parts(
+            "RoundNet".try_into().unwrap(),
+            test_psk().try_into().unwrap(),
+            "".try_into().unwrap(),
+            "round-01".try_into().unwrap(),
+            None,
+            Some(mqtt),
+            [extra(
+                crate::provisioning::DDI_TOKEN_KEY,
+                crate::test_support::test_token(),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    }
+
+    /// The keys the 0.6 record holds that [`cleared_credentials_config`]
+    /// clears; none may survive a save that reports success.
+    const CLEARED_KEYS: [&str; 5] = ["mqtt_user", "mqtt_pass", "mqtt_client", "x_site", "x_room"];
+
+    /// A save that fails at any of its writes or removals reports `Err`, and
+    /// a save that reports `Ok` holds exactly the new record: no cleared MQTT
+    /// credential and no dropped extra survives it. After a failure, a retry
+    /// with a healthy backend finishes the save.
+    #[test]
+    fn a_save_that_reports_ok_never_keeps_a_cleared_credential() {
+        let config = cleared_credentials_config();
+        let mut failing_steps = 0;
+        for fail_at in 1..=40 {
+            let mut store = KvProvisioningStore::new(FlakyKv::new(record_0_6_wifi_mqtt(), fail_at));
+            if store.save(&config).is_err() {
+                failing_steps += 1;
+                store.kv_mut().fail_at = 0;
+                store.save(&config).unwrap();
+            }
+            assert_eq!(store.load().unwrap().unwrap(), config, "write {fail_at}");
+            let map = &store.kv().inner.map;
+            for key in CLEARED_KEYS {
+                assert!(!map.contains_key(key), "write {fail_at}: {key} survived");
+            }
+            assert!(
+                !map.contains_key("extras_gc"),
+                "write {fail_at}: inventory left"
+            );
+        }
+        assert!(
+            failing_steps > CLEARED_KEYS.len(),
+            "every removal was exercised"
+        );
+    }
+
+    /// A save cut at any write, its last write applied or lost, followed by a
+    /// reboot and a successful erase leaves no key behind: the inventory
+    /// names every extra the save wrote before the index did, the DDI token
+    /// included.
+    #[test]
+    fn an_interrupted_save_then_erase_leaves_no_token() {
+        let config = cleared_credentials_config();
+        let start = record_0_6_wifi_mqtt();
+        let token_key = extra_key(crate::provisioning::DDI_TOKEN_KEY);
+        let total = write_count(&start, &|s| {
+            let _ = s.save(&config);
+        });
+        for cut_at in 1..=total {
+            for applied in [true, false] {
+                let mut store = KvProvisioningStore::new(CutKv::new(
+                    MemKv {
+                        map: start.map.clone(),
+                        writes: Vec::new(),
+                    },
+                    cut_at,
+                    applied,
+                ));
+                let _ = store.save(&config);
+                let mut rebooted = KvProvisioningStore::new(MemKv {
+                    map: store.kv.inner.map.clone(),
+                    writes: Vec::new(),
+                });
+                rebooted.erase_all().unwrap();
+                let ctx = format!("write {cut_at} applied={applied}");
+                assert!(
+                    !rebooted.kv().map.contains_key(&token_key),
+                    "{ctx}: token survived"
+                );
+                let left: Vec<&String> = rebooted.kv().map.keys().collect();
+                assert!(left.is_empty(), "{ctx}: left behind {left:?}");
+            }
+        }
+    }
+
+    /// A config whose extra name holds a comma is refused before any write,
+    /// whatever built it: the comma-joined index would split the name in two.
+    #[test]
+    fn a_comma_in_an_extra_name_is_refused_before_any_write() {
+        let start = record_0_6_wifi_mqtt();
+        let mut store = KvProvisioningStore::new(MemKv {
+            map: start.map.clone(),
+            writes: Vec::new(),
+        });
+        assert!(store
+            .save(&mqtt_config(&[("room,floor", "attic")]))
+            .is_err());
+        assert!(
+            store.kv().writes.is_empty(),
+            "wrote {:?}",
+            store.kv().writes
+        );
+        assert!(store.kv().map == start.map, "the backend changed");
+        assert!(!store.kv().map.contains_key("x_room,floor"));
+    }
+
+    /// A save cut at any write, then a retry of the same save cut at any
+    /// write, then a successful erase leaves no key: the retry never rewrites
+    /// an unchanged inventory, so the only list of the first save's extras is
+    /// never at risk.
+    #[test]
+    fn an_interrupted_save_then_an_interrupted_retry_then_erase_leaves_no_token() {
+        let config = cleared_credentials_config();
+        let start = record_0_6_wifi_mqtt();
+        let save = |s: &mut KvProvisioningStore<CutKv>| {
+            let _ = s.save(&config);
+        };
+        let first_total = write_count(&start, &save);
+        for first_cut in 1..=first_total {
+            for first_applied in [true, false] {
+                let mut first = KvProvisioningStore::new(CutKv::new(
+                    MemKv {
+                        map: start.map.clone(),
+                        writes: Vec::new(),
+                    },
+                    first_cut,
+                    first_applied,
+                ));
+                save(&mut first);
+                let after_first = MemKv {
+                    map: first.kv.inner.map.clone(),
+                    writes: Vec::new(),
+                };
+                let retry_total = write_count(&after_first, &save);
+                for retry_cut in 1..=retry_total {
+                    for retry_applied in [true, false] {
+                        let mut retry = KvProvisioningStore::new(CutKv::new(
+                            MemKv {
+                                map: after_first.map.clone(),
+                                writes: Vec::new(),
+                            },
+                            retry_cut,
+                            retry_applied,
+                        ));
+                        save(&mut retry);
+                        let mut rebooted = KvProvisioningStore::new(MemKv {
+                            map: retry.kv.inner.map.clone(),
+                            writes: Vec::new(),
+                        });
+                        rebooted.erase_all().unwrap();
+                        let left: Vec<&String> = rebooted.kv().map.keys().collect();
+                        assert!(
+                            left.is_empty(),
+                            "first {first_cut}/{first_applied}, retry {retry_cut}/{retry_applied}: left {left:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same double interruption with a retry whose failing string write
+    /// erases the key first (the behaviour the trait now forbids, kept here as
+    /// a pessimistic model): an unchanged inventory is not rewritten, so even
+    /// such a backend loses no extra.
+    #[test]
+    fn a_retry_with_an_erase_first_failure_still_leaves_no_token() {
+        let config = cleared_credentials_config();
+        let start = record_0_6_wifi_mqtt();
+        let save = |s: &mut KvProvisioningStore<CutKv>| {
+            let _ = s.save(&config);
+        };
+        let first_total = write_count(&start, &save);
+        for first_cut in 1..=first_total {
+            for first_applied in [true, false] {
+                let mut first = KvProvisioningStore::new(CutKv::new(
+                    MemKv {
+                        map: start.map.clone(),
+                        writes: Vec::new(),
+                    },
+                    first_cut,
+                    first_applied,
+                ));
+                save(&mut first);
+                for fail_at in 1..=40 {
+                    let mut retry = KvProvisioningStore::new(FlakyKv::new(
+                        MemKv {
+                            map: first.kv.inner.map.clone(),
+                            writes: Vec::new(),
+                        },
+                        fail_at,
+                    ));
+                    let _ = retry.save(&config);
+                    let mut rebooted = KvProvisioningStore::new(MemKv {
+                        map: retry.kv().inner.map.clone(),
+                        writes: Vec::new(),
+                    });
+                    rebooted.erase_all().unwrap();
+                    let left: Vec<&String> = rebooted.kv().map.keys().collect();
+                    assert!(
+                        left.is_empty(),
+                        "first {first_cut}/{first_applied}, retry fail {fail_at}: left {left:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A record written before 0.10.0 with a comma extra name: the value sits
+    /// under `x_room,floor`, and the index `site,room,floor` reads back as
+    /// three names.
+    fn record_with_a_comma_extra() -> MemKv {
+        let mut kv = record_0_6_wifi_mqtt();
+        kv.map.remove("x_room");
+        kv.put_str("x_room,floor", "attic");
+        kv.put_str("extras_idx", "site,room,floor");
+        kv
+    }
+
+    #[test]
+    fn candidate_names_cover_every_contiguous_run_within_the_name_cap() {
+        let names = candidate_names("site,room,floor");
+        for name in ["site", "room", "floor", "site,room", "room,floor"] {
+            assert!(names.contains(&name.to_string()), "{name}");
+        }
+        assert!(
+            names
+                .iter()
+                .all(|n| n.len() <= crate::provisioning::EXTRA_KEY_MAX_LEN),
+            "{names:?}"
+        );
+        assert!(candidate_names("").is_empty());
+    }
+
+    /// An erase on an upgraded device removes an extra a pre-0.10.0 firmware
+    /// stored under a comma name, checked on the backend key itself.
+    #[test]
+    fn erase_removes_a_pre_0_10_comma_extra() {
+        let mut store = KvProvisioningStore::new(record_with_a_comma_extra());
+        store.erase_all().unwrap();
+        assert!(!store.kv().map.contains_key("x_room,floor"));
+        let left: Vec<&String> = store.kv().map.keys().collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    /// A save over such a record drops the comma extra too, so a later erase
+    /// cannot miss it either.
+    #[test]
+    fn save_over_a_pre_0_10_comma_extra_removes_it() {
+        let mut store = KvProvisioningStore::new(record_with_a_comma_extra());
+        store.save(&mqtt_config(&[("site", "lab")])).unwrap();
+        assert!(!store.kv().map.contains_key("x_room,floor"));
+        assert!(store.kv().map.contains_key("x_site"));
+        store.erase_all().unwrap();
+        let left: Vec<&String> = store.kv().map.keys().collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
     }
 
     /// The journaled Wi-Fi replacement makes six writes that can fail it
@@ -1370,6 +1818,207 @@ mod tests {
                 "write {fail_in_save}"
             );
         }
+    }
+
+    /// A power cut inside write number `cut_at` of a [`MemKv`]: the write lands
+    /// (`applied`, the `esp-nvs` roll-forward) or not (the ESP-IDF roll-back),
+    /// and every later write and read fails, as on a dead device.
+    struct CutKv {
+        inner: MemKv,
+        writes: usize,
+        cut_at: usize,
+        applied: bool,
+        dead: core::cell::Cell<bool>,
+    }
+
+    impl CutKv {
+        fn new(inner: MemKv, cut_at: usize, applied: bool) -> Self {
+            Self {
+                inner,
+                writes: 0,
+                cut_at,
+                applied,
+                dead: core::cell::Cell::new(false),
+            }
+        }
+
+        /// `Ok(true)` to apply this write, `Ok(false)` to drop it (and die).
+        fn write(&mut self) -> Result<bool, WriteFault> {
+            if self.dead.get() {
+                return Err(WriteFault);
+            }
+            self.writes += 1;
+            if self.writes == self.cut_at {
+                self.dead.set(true);
+                return Ok(self.applied);
+            }
+            Ok(true)
+        }
+
+        fn alive(&self) -> Result<(), WriteFault> {
+            if self.dead.get() {
+                Err(WriteFault)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl ProvisioningKv for CutKv {
+        type Error = WriteFault;
+
+        fn get_u8(&self, key: &str) -> Result<Option<u8>, Self::Error> {
+            self.alive()?;
+            Ok(self.inner.get_u8(key).unwrap())
+        }
+
+        fn set_u8(&mut self, key: &str, value: u8) -> Result<(), Self::Error> {
+            if self.write()? {
+                self.inner.set_u8(key, value).unwrap();
+            }
+            self.alive()
+        }
+
+        fn get_str(&self, key: &str) -> Result<Option<String>, Self::Error> {
+            self.alive()?;
+            Ok(self.inner.get_str(key).unwrap())
+        }
+
+        fn set_str(&mut self, key: &str, value: &str) -> Result<(), Self::Error> {
+            if self.write()? {
+                self.inner.set_str(key, value).unwrap();
+            }
+            self.alive()
+        }
+
+        fn remove(&mut self, key: &str) -> Result<(), Self::Error> {
+            if self.write()? {
+                self.inner.remove(key).unwrap();
+            }
+            self.alive()
+        }
+    }
+
+    /// Writes `op` makes on a store holding `start`.
+    fn write_count(start: &MemKv, op: &dyn Fn(&mut KvProvisioningStore<CutKv>)) -> usize {
+        let mut store = KvProvisioningStore::new(CutKv::new(
+            MemKv {
+                map: start.map.clone(),
+                writes: Vec::new(),
+            },
+            0,
+            true,
+        ));
+        op(&mut store);
+        store.kv.writes
+    }
+
+    /// Runs `op` on a store holding `start`, cut inside every write once applied and once lost; `check` sees the store a reboot opens.
+    fn each_cut(
+        start: &MemKv,
+        op: &dyn Fn(&mut KvProvisioningStore<CutKv>),
+        mut check: impl FnMut(&KvProvisioningStore<MemKv>, usize, bool),
+    ) {
+        let total = write_count(start, op);
+        assert!(total > 0);
+        for cut_at in 1..=total {
+            for applied in [true, false] {
+                let mut store = KvProvisioningStore::new(CutKv::new(
+                    MemKv {
+                        map: start.map.clone(),
+                        writes: Vec::new(),
+                    },
+                    cut_at,
+                    applied,
+                ));
+                op(&mut store);
+                let rebooted = KvProvisioningStore::new(MemKv {
+                    map: store.kv.inner.map.clone(),
+                    writes: Vec::new(),
+                });
+                check(&rebooted, cut_at, applied);
+            }
+        }
+    }
+
+    /// The record is read by the other tier after a tier switch (ADR 029,
+    /// decision 10): a first commit cut inside any write, its last write
+    /// applied or lost, reads as unprovisioned or as the whole new record.
+    #[test]
+    fn a_first_commit_cut_inside_any_write_reads_as_nothing_or_the_new_record() {
+        let token = alloc::string::String::from(crate::test_support::test_token());
+        let config = mqtt_config(&[
+            (crate::provisioning::DDI_TOKEN_KEY, token.as_str()),
+            ("site", "lab"),
+        ]);
+        each_cut(
+            &MemKv::default(),
+            &|s| {
+                let _ = s.save(&config);
+            },
+            |store, cut_at, applied| match store.load() {
+                Ok(None) => assert!(!store.is_provisioned().unwrap()),
+                Ok(Some(loaded)) => {
+                    assert_eq!(loaded, config, "write {cut_at} applied={applied}")
+                }
+                Err(e) => panic!("write {cut_at} applied={applied}: {e:#}"),
+            },
+        );
+    }
+
+    /// A Wi-Fi replacement cut inside any write reads as the old or the new
+    /// pair, never a mix, and the rest of the record is untouched.
+    #[test]
+    fn a_wifi_replacement_cut_inside_any_write_reads_as_old_or_new() {
+        let start = record_0_6_wifi_mqtt();
+        let before = KvProvisioningStore::new(MemKv {
+            map: start.map.clone(),
+            writes: Vec::new(),
+        })
+        .load()
+        .unwrap()
+        .unwrap();
+        let new_pass = format!("{}-new", test_psk());
+        each_cut(
+            &start,
+            &|s| {
+                let _ = s.save_wifi_credentials("NewNet", &new_pass);
+            },
+            |store, cut_at, applied| {
+                let after = store.load().unwrap().unwrap();
+                let pair = (after.wifi_ssid(), after.wifi_password());
+                let ctx = format!("write {cut_at} applied={applied}");
+                assert!(
+                    pair == (before.wifi_ssid(), before.wifi_password())
+                        || pair == ("NewNet", new_pass.as_str()),
+                    "{ctx}: mixed pair"
+                );
+                assert_eq!(after.mqtt(), before.mqtt(), "{ctx}");
+                assert_eq!(after.device_name(), before.device_name(), "{ctx}");
+            },
+        );
+    }
+
+    /// A full commit over a stored record is not atomic (the guard stays set
+    /// while fields are replaced one by one), but a cut inside any write never
+    /// leaves an unreadable or unprovisioned record.
+    #[test]
+    fn a_full_recommit_cut_inside_any_write_stays_readable() {
+        let start = record_0_6_wifi_mqtt();
+        let config = mqtt_config(&[("site", "lab")]);
+        each_cut(
+            &start,
+            &|s| {
+                let _ = s.save(&config);
+            },
+            |store, cut_at, applied| {
+                let loaded = store.load();
+                assert!(
+                    matches!(loaded, Ok(Some(_))),
+                    "write {cut_at} applied={applied}: the record is no longer readable"
+                );
+            },
+        );
     }
 
     /// Without a stored record there is nothing to keep, so the replacement

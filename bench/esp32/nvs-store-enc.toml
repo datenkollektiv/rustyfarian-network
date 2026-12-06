@@ -1,0 +1,16 @@
+# Encrypted NVS store check (ADR 029) on the classic ESP32: the chip has no HMAC peripheral, so NVS encryption is refused there.
+# `NvsPartition::open` with `NvsProtection::HmacKey` must be refused with `Unsupported::NoHmacPeripheral` on both tiers, before anything
+# is read or written; the images are built with the `nvs-encryption` feature, use no bench key and never read an eFuse.
+# Submit the two jobs one at a time, after `nvs-store`:
+#   1. NVS_STORE_EXPECT=refused-unsupported just pi-submit esp32 idf_esp32_nvs_store_enc --check nvs-store-enc --wait
+#   2. NVS_STORE_EXPECT=refused-unsupported just pi-submit esp32 hal_esp32_nvs_store_enc --check nvs-store-enc --wait
+# Both jobs hash `nvs` (0x9000) and the region at 0x12000 (`nvs_enc` of partitions.nvs-enc-bench.csv) before and after the open
+# and fail if either changed, or if the refusal has another reason. Both are read-only (`PASS REFUSED`).
+examples = ["hal_esp32_nvs_store_enc", "idf_esp32_nvs_store_enc"]
+
+[[step]]
+say = "Wait for the verdict of this job of the encrypted NVS store check (20 s settle first)"
+expect = 'NVSSTORE (hal|idf) verdict: PASS REFUSED'
+reject = 'NVSSTORE (hal|idf) verdict: FAIL|NVSSTORE (hal|idf) error|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 90
+arm = false       # the verdict repeats every 5 s; the open line comes before the step

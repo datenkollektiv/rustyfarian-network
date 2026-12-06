@@ -33,16 +33,22 @@ ota = ["dep:heapless", "dep:sha2"]
 # Needs alloc; the base `ota` feature stays alloc-free. Enables the serde impls of the reason codes (`ota::wire`).
 # `zeroize` scrubs the target token (`ota::ddi::DdiToken`) on drop.
 ota-ddi = ["ota", "tls", "dep:serde", "dep:serde_json", "dep:zeroize"]
-# The NOR-flash backend of the OTA record store (`ota::persist::FlashKv`): an append-only,
-# CRC-checked snapshot log over `embedded-storage`, for a platform without NVS (the esp-hal tier).
-# no_std, no alloc.
-ota-flash-kv = ["ota", "dep:embedded-storage"]
 # `lora` is not implied: a Wi-Fi + MQTT device must not pull lorawan-device.
 # Enable `lora` alongside for `LoraFields::to_lora_config`.
 provisioning = ["wifi", "mqtt", "dep:heapless", "dep:zeroize"]
-# The NorFlash provisioning store (`provisioning::flash_store`): TLV records with
-# CRC and two-sector arbitration over `embedded-storage`. no_std, no alloc.
-flash-store = ["provisioning", "dep:embedded-storage"]
+# The shared record store of the provisioning namespace (`provisioning::kv_store`:
+# `KvProvisioningStore`, `ProvisioningKv`), no_std + alloc; both tiers use it (ADR 029).
+# Not implied by `std`, so a Wi-Fi or MQTT build does not compile provisioning.
+provisioning-kv = ["provisioning", "dep:anyhow"]
+# The NVS probe, page parsing, the old esp-hal record-log recognition and sweep, and the
+# shared values and refusal types of `nvs::NvsPartition` (ADR 029). no_std, no alloc, no cryptography.
+nvs = ["dep:embedded-storage"]
+# ESP-IDF v6.1 NVS encryption (XTS-AES-256 per entry, software AES): the cipher, the HMAC key
+# derivation over a tier's `nvs::HmacUpstream`, and the encrypting `NorFlash` layer. no_std, no alloc.
+nvs-encryption = ["nvs", "dep:aes", "dep:zeroize"]
+# Bench only: the throwaway key of `nvs::NvsProtection::BenchKey`, read from `NVS_BENCH_KEY` at
+# build time. Never enabled by a release image; `just check-no-bench-key` guards the publish configurations.
+nvs-encryption-bench-key = ["nvs-encryption"]
 # `espnow::EmbassyClock`: the `embassy-time` clock behind `espnow::PeerSession` on both tiers.
 # No time driver is selected here (ADR 021); the firmware brings its own.
 embassy = ["dep:embassy-time"]
@@ -58,9 +64,9 @@ mock = ["wifi", "lora", "espnow"]
 # ConnectionEpoch (std::thread, std::sync, anyhow::Result); with provisioning,
 # provisioning::SessionState
 # (std::sync::Condvar). It implies mqtt, which provisioning enables anyway, so
-# a provisioning build only adds anyhow.
+# a provisioning build only adds anyhow (with its `std` feature).
 # The merged crate is no_std by default; std is opt-in for platform crates.
-std = ["mqtt", "dep:anyhow"]
+std = ["mqtt", "dep:anyhow", "anyhow/std"]
 
 [dependencies]
 # Always-present: used by the domain modules that reference log macros.
@@ -79,7 +85,13 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 embedded-storage = { workspace = true, optional = true }
 embassy-time = { workspace = true, optional = true }
+# Software AES-256 for the NVS encryption (`nvs-encryption`); `zeroize` scrubs the key schedules on drop.
+aes = { version = "0.8", optional = true, default-features = false, features = ["zeroize"] }
 
 [dev-dependencies]
 # The RNG the real `lorawan_device` `Device` needs in the LoRa PHY bridge tests.
 rand_core = { workspace = true }
+# The NVS host tests mount `esp-nvs` over the test flash and the encrypting layer (the esp-hal backend's engine).
+esp-nvs = { version = "=0.6.3", default-features = false }
+# The software HMAC-SHA256 behind the key-derivation tests (`nvs::NvsKeys::derive`).
+sha2 = { workspace = true }

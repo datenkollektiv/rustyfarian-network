@@ -266,6 +266,19 @@ The removed items are the `ota-wire` and `ota-ddi-bench-mqtt-wire` features, `ju
 The compile guard and the `ReservedTopic` refusal went with the runtime, so no build of this library accepts an MQTT OTA command, and the 2026-11-22 rule holds by removal.
 The DDI client (`ota-ddi`, both tiers) is the only device-facing OTA wire.
 
+**2026-12-05 — esp-hal `OtaKv` backend on NVS:**
+
+The esp-hal `OtaKv` backend is NVS through `esp-nvs` under [ADR 029](029-nvs-shared-store-on-both-tiers.md), and it no longer uses the `FlashKv` record log.
+The NVS key layout of the OTA records is then a cross-tier contract, so a key change touches both tiers.
+
+**2026-12-07 — Cross-tier key contract and write order (0.10.0):**
+
+- The OTA records live in NVS namespace `ota` on both tiers (`NvsOtaKv` on esp-hal, `EspNvsKv` on ESP-IDF), with the key layout of `juggler::ota::persist`.
+- The layout rule stays additive only: a key keeps its type and meaning forever, so an image of either tier reads what the other tier wrote.
+- Write-order rule: every multi-key sequence must stay safe when any single key reads its old or its new value after a power cut, because `esp-nvs` mostly rolls a lost bitmap update forward and ESP-IDF rolls it back.
+- `att_boot` (`mark_boot_selected`, written after the boot-slot switch) is the one write whose interrupted outcome the other tier's image reads after a tier switch; both outcomes are host-tested (`ota::persist::tests::in_doubt`).
+- `OtaKv::newer_record_lost` and `acknowledge_record_loss` are removed with `FlashKv`; a repair that dropped records still owes the 1005 `records_unreadable` report.
+
 ## References
 
 - [ADR 015](015-esp-hal-provisioning.md) — esp-hal tier decision: no MQTT, no system-level resource management

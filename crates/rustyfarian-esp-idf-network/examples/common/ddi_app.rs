@@ -19,10 +19,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::sntp::{EspSntp, SyncStatus};
-use esp_idf_svc::{eventloop::EspSystemEventLoop, nvs::EspDefaultNvsPartition};
 use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, MqttConfig, QoS};
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::ota::ddi::{
     open_records, DdiRuntime, DdiSettings, DdiToken, DdiTransportConfig, RestartFn, TrustAnchor,
 };
@@ -320,12 +321,17 @@ fn app(
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
-    let records = open_records(nvs.clone()).context("the OTA record store cannot be opened")?;
+    let records = open_records(&nvs).context("the OTA record store cannot be opened")?;
 
     let wifi_config = WiFiConfig::new(config.ssid, crate::env::wifi_pass());
-    let wifi = WiFiManager::new_without_led(peripherals.modem, sys_loop, Some(nvs), wifi_config)?;
+    let wifi = WiFiManager::new_without_led(
+        peripherals.modem,
+        sys_loop,
+        nvs.esp_partition(),
+        wifi_config,
+    )?;
     // The manager keeps reconnecting in the background; a slow router must not end the start of a new image early.
     let ip = loop {
         match wifi.wait_connected_timeout(WIFI_WAIT_MS) {

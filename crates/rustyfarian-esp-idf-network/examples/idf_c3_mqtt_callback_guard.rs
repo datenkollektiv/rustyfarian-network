@@ -34,12 +34,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::mqtt::client::EspMqttClient;
-use esp_idf_svc::{eventloop::EspSystemEventLoop, nvs::EspDefaultNvsPartition};
 use rustyfarian_esp_idf_network::mqtt::{
     to_esp_qos, LwtConfig, MqttBuilder, MqttHandle, PublishAckError, QoS, TryPublishError,
 };
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::wifi::{WiFiConfig, WiFiManager};
 
 #[path = "common/env.rs"]
@@ -70,10 +71,15 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     let wifi_config = WiFiConfig::new(env::WIFI_SSID, env::wifi_pass());
-    let wifi = WiFiManager::new_without_led(peripherals.modem, sys_loop, Some(nvs), wifi_config)?;
+    let wifi = WiFiManager::new_without_led(
+        peripherals.modem,
+        sys_loop,
+        nvs.esp_partition(),
+        wifi_config,
+    )?;
 
     match wifi.get_ip(10_000)? {
         Some(ip) => log::info!("Wi-Fi connected — IP: {}", ip),

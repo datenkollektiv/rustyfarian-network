@@ -33,7 +33,7 @@ use juggler::provisioning::{IdentityRule, PortalAction, PortalInput, PortalMachi
     feature = "embassy",
     any(feature = "esp32c3", feature = "esp32c6", feature = "esp32s3")
 ))]
-use super::ProvisioningStore;
+use crate::nvs::NvsPartition;
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -476,7 +476,7 @@ impl ProvisioningSession {
 ///     defaults: juggler::provisioning::PortalDefaults::default(),
 /// })
 /// .on_event(|e| log::info!("event: {:?}", e))
-/// .start(spawner, peripherals.TIMG0, peripherals.FROM_CPU_INTR0, peripherals.WIFI, store, rng)?;
+/// .start(spawner, peripherals.TIMG0, peripherals.FROM_CPU_INTR0, peripherals.WIFI, &nvs, rng)?;
 /// ```
 ///
 /// **AP ownership:** `start()` brings the SoftAP up itself.
@@ -568,7 +568,9 @@ impl<'a> ProvisioningBuilder<'a> {
     /// - `spawner` — the embassy task spawner for the current executor.
     /// - `timg0`, `sw_int`, `wifi` — the `TIMG0`, `FROM_CPU_INTR0` and `WIFI`
     ///   peripherals; `start()` uses them to bring the SoftAP up.
-    /// - `store` — opened [`ProvisioningStore`] for credential persistence.
+    /// - `nvs` — the opened [`NvsPartition`]; the portal persists the
+    ///   credentials through a `ProvisioningStore` on it (namespace
+    ///   `rf_prov`), as the ESP-IDF tier's builder does (ADR 022).
     /// - `rng` — hardware RNG used to generate the per-session CSRF nonce (8 hex
     ///   chars) on every `start()`.  The TRNG entropy depends on the radio being
     ///   active, so `start()` draws the nonce only after it has brought the
@@ -602,18 +604,15 @@ impl<'a> ProvisioningBuilder<'a> {
         feature = "embassy",
         any(feature = "esp32c3", feature = "esp32c6", feature = "esp32s3")
     ))]
-    pub fn start<F>(
+    pub fn start(
         self,
         spawner: embassy_executor::Spawner,
         timg0: esp_hal::peripherals::TIMG0<'static>,
         sw_int: esp_hal::peripherals::FROM_CPU_INTR0<'static>,
         wifi: esp_hal::peripherals::WIFI<'static>,
-        store: ProvisioningStore<F>,
+        nvs: &NvsPartition,
         rng: esp_hal::rng::Rng,
-    ) -> Result<ProvisioningSession, ProvisioningError>
-    where
-        F: embedded_storage::nor_flash::NorFlash + Send + Sync + 'static,
-    {
+    ) -> Result<ProvisioningSession, ProvisioningError> {
         self.start_with(
             spawner,
             crate::wifi::Scheduler::Start {
@@ -621,7 +620,7 @@ impl<'a> ProvisioningBuilder<'a> {
                 from_cpu_intr0: sw_int,
             },
             wifi,
-            store,
+            nvs,
             rng,
         )
     }
@@ -639,34 +638,28 @@ impl<'a> ProvisioningBuilder<'a> {
         feature = "embassy",
         any(feature = "esp32c3", feature = "esp32c6", feature = "esp32s3")
     ))]
-    pub fn start_scheduler_running<F>(
+    pub fn start_scheduler_running(
         self,
         spawner: embassy_executor::Spawner,
         wifi: esp_hal::peripherals::WIFI<'static>,
-        store: ProvisioningStore<F>,
+        nvs: &NvsPartition,
         rng: esp_hal::rng::Rng,
-    ) -> Result<ProvisioningSession, ProvisioningError>
-    where
-        F: embedded_storage::nor_flash::NorFlash + Send + Sync + 'static,
-    {
-        self.start_with(spawner, crate::wifi::Scheduler::Running, wifi, store, rng)
+    ) -> Result<ProvisioningSession, ProvisioningError> {
+        self.start_with(spawner, crate::wifi::Scheduler::Running, wifi, nvs, rng)
     }
 
     #[cfg(all(
         feature = "embassy",
         any(feature = "esp32c3", feature = "esp32c6", feature = "esp32s3")
     ))]
-    fn start_with<F>(
+    fn start_with(
         self,
         spawner: embassy_executor::Spawner,
         scheduler: crate::wifi::Scheduler,
         wifi: esp_hal::peripherals::WIFI<'static>,
-        store: ProvisioningStore<F>,
+        nvs: &NvsPartition,
         rng: esp_hal::rng::Rng,
-    ) -> Result<ProvisioningSession, ProvisioningError>
-    where
-        F: embedded_storage::nor_flash::NorFlash + Send + Sync + 'static,
-    {
+    ) -> Result<ProvisioningSession, ProvisioningError> {
         use static_cell::StaticCell;
 
         // ── Step -1: start the scheduler (if it is ours) before any check ────
@@ -740,10 +733,9 @@ impl<'a> ProvisioningBuilder<'a> {
             })
             .ok_or(ProvisioningError::AlreadyStarted)?;
 
-        // Embassy tasks cannot be generic.  Type-erase the store behind the
-        // `PortalStore` trait object using `Box::leak` so the HTTP task can
-        // hold a `&'static dyn PortalStore` without a type parameter.
-        let store_ref: &'static dyn PortalStore = store_cell_init(store);
+        // Embassy tasks take `'static` arguments: leak a handle to the NVS
+        // partition behind the `PortalStore` trait object.
+        let store_ref: &'static dyn PortalStore = store_cell_init(nvs);
 
         // ── Step 5: derive the portal render config from PortalConfig ───────
         let mut fw_ver = HS::<{ portal::RENDER_FW_VERSION_MAX }>::new();
@@ -844,11 +836,8 @@ fn plan_error(e: PortalPlanError) -> ProvisioningError {
     }
 }
 
-/// Places `store` in a heap-allocated mutex and leaks it as a
-/// `&'static dyn PortalStore` suitable for passing to the embassy HTTP task.
-///
-/// Embassy tasks cannot be generic, so the concrete `ProvisioningStore<F>` is
-/// erased behind the [`PortalStore`] trait object.
+/// Leaks a handle to the NVS partition as a `&'static dyn PortalStore`
+/// suitable for passing to the embassy HTTP task.
 ///
 /// # Why `Box::leak`
 ///
@@ -864,17 +853,11 @@ fn plan_error(e: PortalPlanError) -> ProvisioningError {
     feature = "embassy",
     any(feature = "esp32c3", feature = "esp32c6", feature = "esp32s3")
 ))]
-fn store_cell_init<F>(store: ProvisioningStore<F>) -> &'static dyn PortalStore
-where
-    F: embedded_storage::nor_flash::NorFlash + Send + Sync + 'static,
-{
-    use core::cell::RefCell;
-
-    use embassy_sync::blocking_mutex::CriticalSectionMutex;
+fn store_cell_init(nvs: &NvsPartition) -> &'static dyn PortalStore {
     extern crate alloc;
 
     let boxed: alloc::boxed::Box<dyn PortalStore> =
-        alloc::boxed::Box::new(CriticalSectionMutex::new(RefCell::new(store)));
+        alloc::boxed::Box::new(NvsPortalStore { nvs: nvs.clone() });
     alloc::boxed::Box::leak(boxed)
 }
 
@@ -1006,46 +989,45 @@ pub(crate) mod portal {
 
 // ── Embassy tasks ─────────────────────────────────────────────────────────────
 
-/// Object-safe abstraction over the provisioning flash store.
+/// Object-safe abstraction over the provisioning store.
 ///
-/// Used to pass the store into the HTTP task without a generic type parameter.
-/// Embassy tasks cannot be generic, so the concrete `ProvisioningStore<F>` is
-/// hidden behind this trait and leaked as a `Box<dyn PortalStore>`.
+/// Used to pass the store into the HTTP task without a type parameter.
 #[cfg(all(
     feature = "embassy",
     any(feature = "esp32c3", feature = "esp32c6", feature = "esp32s3")
 ))]
 pub(crate) trait PortalStore: Send + Sync {
-    /// Save `config` to flash.
-    fn save(
-        &self,
-        config: &juggler::provisioning::ProvisioningConfig,
-    ) -> Result<(), super::StoreError>;
+    /// Save `config` to NVS.
+    fn save(&self, config: &juggler::provisioning::ProvisioningConfig) -> anyhow::Result<()>;
     /// Load the stored config, if any.
-    fn load(&self) -> Result<Option<juggler::provisioning::ProvisioningConfig>, super::StoreError>;
+    fn load(&self) -> anyhow::Result<Option<juggler::provisioning::ProvisioningConfig>>;
 }
 
-/// Blanket impl of [`PortalStore`] for a `Mutex<RefCell<ProvisioningStore<F>>>`.
+/// [`PortalStore`] over the NVS partition: each call runs on a fresh
+/// `ProvisioningStore` handle.
+///
+/// No lock of its own: the partition's lock serialises the `esp-nvs` calls
+/// and, unlike a critical section, keeps interrupts (Wi-Fi) enabled while a
+/// save programs flash.
 #[cfg(all(
     feature = "embassy",
     any(feature = "esp32c3", feature = "esp32c6", feature = "esp32s3")
 ))]
-impl<F> PortalStore
-    for embassy_sync::blocking_mutex::CriticalSectionMutex<
-        core::cell::RefCell<ProvisioningStore<F>>,
-    >
-where
-    F: embedded_storage::nor_flash::NorFlash + Send + Sync,
-{
-    fn save(
-        &self,
-        config: &juggler::provisioning::ProvisioningConfig,
-    ) -> Result<(), super::StoreError> {
-        self.lock(|cell| cell.borrow_mut().save(config))
+struct NvsPortalStore {
+    nvs: NvsPartition,
+}
+
+#[cfg(all(
+    feature = "embassy",
+    any(feature = "esp32c3", feature = "esp32c6", feature = "esp32s3")
+))]
+impl PortalStore for NvsPortalStore {
+    fn save(&self, config: &juggler::provisioning::ProvisioningConfig) -> anyhow::Result<()> {
+        super::ProvisioningStore::on(&self.nvs).save(config)
     }
 
-    fn load(&self) -> Result<Option<juggler::provisioning::ProvisioningConfig>, super::StoreError> {
-        self.lock(|cell| cell.borrow_mut().load())
+    fn load(&self) -> anyhow::Result<Option<juggler::provisioning::ProvisioningConfig>> {
+        super::ProvisioningStore::on(&self.nvs).load()
     }
 }
 

@@ -93,7 +93,7 @@ use rustyfarian_esp_idf_network::wifi::{WiFiManager, DEFAULT_TIMEOUT_SECS};
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::gpio::{InputPin, PinDriver, Pull};
 use esp_idf_svc::hal::peripherals::Peripherals;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 
 /// Optional WPA2 password for the provisioning AP. Without it the AP is open.
 const AP_PSK: Option<&str> = option_env!("PROVISION_AP_PSK");
@@ -124,8 +124,8 @@ const RETRY_STAY_MAX: Duration = Duration::from_secs(60 * 60);
 /// counter reaches its threshold: about 14 h to the default 20 with a 30 s
 /// window, longer than a router switched off overnight.
 /// A counter read error stays the shortest time.
-fn retry_stay(nvs: &EspDefaultNvsPartition, window: Duration) -> Duration {
-    let absent = ProvisioningStore::open(nvs.clone())
+fn retry_stay(nvs: &NvsPartition, window: Duration) -> Duration {
+    let absent = ProvisioningStore::open(nvs)
         .and_then(|store| store.load_failure_counts())
         .map(|counts| counts.network_absent)
         .unwrap_or(0);
@@ -204,7 +204,7 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     // ── Step 1: ask the re-entry hook, then load a WifiMqttDevice config ────
     //
@@ -218,7 +218,7 @@ fn main() -> anyhow::Result<()> {
     // The portal fallback is opt-in: the default policy opens it after 5
     // credential failures or 20 network-absent boots.
     let loaded = WifiMqttBoot::load_with_fallback(
-        nvs.clone(),
+        &nvs,
         FallbackPolicy::new(),
         || boot_button_reentry(gpio9),
         WifiMqttBoot::default_client_id,
@@ -248,7 +248,7 @@ fn main() -> anyhow::Result<()> {
                     // The library only reported the answer; erasing is this
                     // example's decision.  Best-effort: log and continue into
                     // the portal even if the erase fails.
-                    match ProvisioningStore::open(nvs.clone()).and_then(|mut s| s.erase_all()) {
+                    match ProvisioningStore::open(&nvs).and_then(|mut s| s.erase_all()) {
                         Ok(()) => {
                             log::info!("Re-entry factory reset: NVS provisioning namespace erased.")
                         }
@@ -292,10 +292,6 @@ fn main() -> anyhow::Result<()> {
                 }
             };
 
-            // Retain a clone of `nvs` before moving it into `run_wifi_mqtt_portal`
-            // so the factory-reset arm can open the store for erasure.
-            let nvs_for_erase = nvs.clone();
-
             // Non-secret defaults seed the portal form on a fresh /
             // factory-reset device (values from `.env`, see `.env.example`).
             // Secrets (`WIFI_PASS`, `MQTT_PASS`) are never pre-filled.
@@ -335,9 +331,9 @@ fn main() -> anyhow::Result<()> {
             // an operational error — an early return here would orphan the
             // indicator thread, leaving it running indefinitely.
             let result = if fallback {
-                run_wifi_mqtt_fallback_portal(peripherals.modem, sys_loop, nvs, boot_config)
+                run_wifi_mqtt_fallback_portal(peripherals.modem, sys_loop, &nvs, boot_config)
             } else {
-                run_wifi_mqtt_portal(peripherals.modem, sys_loop, nvs, boot_config)
+                run_wifi_mqtt_portal(peripherals.modem, sys_loop, &nvs, boot_config)
             };
 
             // ── Step 4: cancel + join before restart (and before propagating) ─
@@ -368,7 +364,7 @@ fn main() -> anyhow::Result<()> {
                     // re-enters the portal.  Best-effort: log and restart even
                     // if the erase fails — stranding the device here is worse
                     // than a second erase attempt on the following boot.
-                    match ProvisioningStore::open(nvs_for_erase).and_then(|mut s| s.erase_all()) {
+                    match ProvisioningStore::open(&nvs).and_then(|mut s| s.erase_all()) {
                         Ok(()) => log::info!("Factory reset: NVS provisioning namespace erased."),
                         Err(e) => log::warn!(
                             "Factory reset: erase_all failed (will retry on next boot): {e:#}"
@@ -442,8 +438,8 @@ fn main() -> anyhow::Result<()> {
 
     // `wifi_cfg` connects non-blocking (the fallback default), so the
     // constructor returns at once and `wait_for_join` sees every failed attempt.
-    let nvs_for_counts = nvs.clone();
-    let wifi = WiFiManager::new_without_led(peripherals.modem, sys_loop, Some(nvs), wifi_cfg)?;
+    let wifi =
+        WiFiManager::new_without_led(peripherals.modem, sys_loop, nvs.esp_partition(), wifi_cfg)?;
     // Never `?` a Wi-Fi timeout.  A boot counts once, however often
     // `wait_for_join` runs, and only a call that returns `Joined` clears the
     // counters, so a boot that stays up waits on with a second call.
@@ -459,7 +455,7 @@ fn main() -> anyhow::Result<()> {
                 class,
                 decision: FallbackDecision::CarryOn,
             } if !waited_on && class != JoinFailure::Credentials => {
-                window = retry_stay(&nvs_for_counts, window);
+                window = retry_stay(&nvs, window);
                 waited_on = true;
                 log::warn!(
                     "Wi-Fi did not join ({}) — the link keeps retrying for up to {} s before a restart.",

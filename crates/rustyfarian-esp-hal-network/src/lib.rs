@@ -13,8 +13,10 @@
 //!   (all chips; `esp32s3` uses hardware integration)
 //! - [`ota`] — OTA boot-slot control, and with `ota-ddi` the DDI client (download + verify + swap)
 //!   (requires `embassy`; supported on `esp32c3`, `esp32c6`, `esp32`, `esp32s3`)
-//! - [`provisioning`] — SoftAP captive-portal credential provisioning
-//!   (requires `wifi` + `embassy`; supported on `esp32c3`, `esp32c6`, `esp32s3`)
+//! - [`provisioning`] — SoftAP captive-portal credential provisioning and the NVS credential store
+//!   (requires `wifi` + `embassy`; the portal on `esp32c3`, `esp32c6`, `esp32s3`)
+//! - [`nvs`] — the NVS partition (`NvsPartition`, ADR 029): ESP-IDF's NVS format through `esp-nvs`, shared with the ESP-IDF tier
+//!   (supported on `esp32c3`, `esp32c6`, `esp32`, `esp32s3`; encryption on `esp32c3`, `esp32c6`, `esp32s3`)
 //! - [`tls`] — the TLS stack the TLS sessions share (Mbed TLS via `mbedtls-rs`, ADR 028) and the wall clock
 //!   (requires `embassy`; supported on `esp32c3`, `esp32c6`, `esp32s3`)
 //!
@@ -27,11 +29,13 @@
 //! | `espnow` | ESP-NOW driver (implies `wifi` + `embassy`; `esp32c3`, `esp32c6`) |
 //! | `lora` | LoRa radio stub |
 //! | `ota` | OTA boot-slot control: mark valid, roll back, read the selected slot (implies `embassy`) |
-//! | `ota-ddi` | DDI OTA client, the only download path: record store over raw flash, shared flash handle (implies `ota`; the firmware brings the global allocator) |
+//! | `ota-ddi` | DDI OTA client, the only download path: record store in the NVS partition (implies `ota` + `nvs`; the firmware brings the global allocator) |
 //! | `ota-ddi-insecure-http` | Lab opt-in: plain `http://` for the DDI client (implies `ota-ddi`) |
 //! | `mqtt-tls` | `mqtts://` for the MQTT client: `MqttBuilder::with_trust_anchor`, one Mbed TLS session per connection (implies `mqtt` + `tls`; `esp32c3`, `esp32c6`, `esp32s3`) |
 //! | `tls` | The shared TLS stack (Mbed TLS, its generator, the wall clock, `tls::set_wall_clock`); builds Mbed TLS from source, needs `CLANG_PATH` (implies `embassy`; enabled by `ota-ddi` and `mqtt-tls`) |
-//! | `provisioning` | SoftAP captive portal (implies `wifi` + `embassy`) |
+//! | `provisioning` | SoftAP captive portal and the NVS credential store (implies `wifi` + `embassy` + `nvs`) |
+//! | `nvs` | The NVS partition (`NvsPartition`), the shared flash handle (`SharedFlash`); the firmware brings the global allocator |
+//! | `nvs-encryption` | `NvsProtection::HmacKey`: NVS encryption with HMAC eFuse keys (implies `nvs`; `esp32c3`, `esp32c6`, `esp32s3`; unverified on hardware) |
 //! | `embassy` | Async executor + embassy-net stack |
 //! | `esp32c3` | Target chip ESP32-C3 |
 //! | `esp32c6` | Target chip ESP32-C6 |
@@ -43,8 +47,8 @@
 
 #![no_std]
 
-// The DDI client's JSON codec and the TLS stack allocate; the firmware provides the global allocator (ADR 021).
-#[cfg(any(feature = "ota-ddi", feature = "tls", test))]
+// The DDI client's JSON codec, the TLS stack and `esp-nvs` allocate; the firmware provides the global allocator (ADR 021).
+#[cfg(any(feature = "ota-ddi", feature = "tls", feature = "nvs", test))]
 extern crate alloc;
 
 // ── Belt-and-braces compile-time guard ──────────────────────────────────────
@@ -82,6 +86,24 @@ pub mod ota;
 
 #[cfg(any(feature = "provisioning", test))]
 pub mod provisioning;
+
+#[cfg(any(feature = "nvs", test))]
+pub mod nvs;
+
+// The shared flash handle (`nvs::SharedFlash`, `ota::SharedFlash`).
+#[cfg(any(
+    test,
+    all(
+        feature = "nvs",
+        any(
+            feature = "esp32c3",
+            feature = "esp32c6",
+            feature = "esp32",
+            feature = "esp32s3"
+        )
+    )
+))]
+mod flash;
 
 #[cfg(any(feature = "tls", test))]
 // `ota-ddi` and `mqtt-tls` use the stack; `tls` alone compiles it unused.

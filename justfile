@@ -176,11 +176,19 @@ check-ota-pure:
 check-ota-ddi-pure:
     cargo check -p juggler --no-default-features --features ota-ddi --target {{ hal_c3_target }} -Zbuild-std=core,alloc
 
-# check the NOR-flash OTA record backend is no_std clean: core only alone, core + alloc with the DDI client (no ESP-IDF required)
+# check the NVS probe and the NVS encryption are no_std clean without alloc, and the shared provisioning store with alloc (no ESP-IDF required)
 [group('build')]
-check-ota-flash-kv-pure:
-    cargo check -p juggler --no-default-features --features ota-flash-kv --target {{ hal_c3_target }} -Zbuild-std=core
-    cargo check -p juggler --no-default-features --features ota-ddi,ota-flash-kv --target {{ hal_c3_target }} -Zbuild-std=core,alloc
+check-nvs-pure:
+    cargo check -p juggler --no-default-features --features nvs --target {{ hal_c3_target }} -Zbuild-std=core
+    cargo check -p juggler --no-default-features --features nvs-encryption --target {{ hal_c3_target }} -Zbuild-std=core
+    cargo check -p juggler --no-default-features --features provisioning-kv --target {{ hal_c3_target }} -Zbuild-std=core,alloc
+
+# lint the NVS module and the shared provisioning store and their host tests, without std (the workspace clippy never enables them)
+[group('build')]
+clippy-nvs-pure:
+    cargo clippy -p juggler --no-default-features --features nvs --all-targets --target {{ host_target }} -- -D warnings
+    cargo clippy -p juggler --no-default-features --features nvs-encryption-bench-key,mock --all-targets --target {{ host_target }} -- -D warnings
+    cargo clippy -p juggler --no-default-features --features provisioning-kv --all-targets --target {{ host_target }} -- -D warnings
 
 # check the pure provisioning feature (no ESP-IDF required)
 [group('build')]
@@ -202,13 +210,11 @@ clippy-ota-tests:
 clippy-ota-pure:
     cargo clippy -p juggler --features ota --all-targets --target {{ host_target }} -- -D warnings
     cargo clippy -p juggler --features ota-ddi --all-targets --target {{ host_target }} -- -D warnings
-    cargo clippy -p juggler --features ota-flash-kv --all-targets --target {{ host_target }} -- -D warnings
-    cargo clippy -p juggler --features ota-ddi,ota-flash-kv --all-targets --target {{ host_target }} -- -D warnings
 
 # lint all pure juggler code incl. the ESP-NOW scan machine, with every host-testable feature
 [group('build')]
 clippy-pure:
-    cargo clippy -p juggler --features mock,std,provisioning,flash-store,ota-ddi,ota-flash-kv,espnow,embassy --all-targets --target {{ host_target }} -- -D warnings
+    cargo clippy -p juggler --features mock,std,provisioning,provisioning-kv,ota-ddi,nvs-encryption-bench-key,espnow,embassy --all-targets --target {{ host_target }} -- -D warnings
 
 # check the esp-idf DDI transport, without and with the plain-HTTP lab opt-in, and the DDI runtime next to wifi and mqtt (the nudge build)
 [group('build')]
@@ -276,9 +282,58 @@ check-sta-only:
 check-idf-all:
     cargo check -p rustyfarian-esp-idf-network --all-features --target-dir {{ idf_dir }}
 
+# check the always-compiled NVS guard of the esp-idf crate alone, with the HMAC key scheme (nvs-encryption), and with the stores and the bench key (the idf_*_nvs_store_enc build)
+[group('build')]
+check-nvs-idf:
+    cargo check -p rustyfarian-esp-idf-network --target-dir {{ idf_dir }}
+    cargo check -p rustyfarian-esp-idf-network --features nvs-encryption --target-dir {{ idf_dir }}
+    cargo check -p rustyfarian-esp-idf-network --features ota,provisioning,nvs-encryption-bench-key --target-dir {{ idf_dir }}
+
+# lint the esp-idf NVS guard (alone and with nvs-encryption) and the idf_*_nvs_store and idf_*_nvs_store_enc examples, including the ESP32 HmacKey refusal image (they cannot run on the host)
+[group('build')]
+clippy-nvs-idf:
+    cargo clippy -p rustyfarian-esp-idf-network --lib --tests --target-dir {{ idf_dir }} -- -D warnings
+    cargo clippy -p rustyfarian-esp-idf-network --features nvs-encryption --lib --tests --target-dir {{ idf_dir }} -- -D warnings
+    cargo clippy -p rustyfarian-esp-idf-network --features ota,provisioning --lib --tests --example idf_c3_nvs_store --example idf_c6_nvs_store --example idf_esp32s3_nvs_store --example idf_esp32_nvs_store --target-dir {{ idf_dir }} -- -D warnings
+    cargo clippy -p rustyfarian-esp-idf-network --features ota,provisioning,nvs-encryption-bench-key --lib --tests --example idf_c3_nvs_store_enc --example idf_c6_nvs_store_enc --example idf_esp32s3_nvs_store_enc --target-dir {{ idf_dir }} -- -D warnings
+    cargo clippy -p rustyfarian-esp-idf-network --features ota,provisioning,nvs-encryption --example idf_esp32_nvs_store_enc --target-dir {{ idf_dir }} -- -D warnings
+
+# Builds in its own target dir, removed afterwards, so no esp-idf-sys of the default dir is ever configured with NVS encryption
+# (a later `just build-example` or `pi-submit` would otherwise reuse it: an HMAC_UP image). ESP_IDF_SDKCONFIG_DEFAULTS paths
+# are absolute (embuild applies no relative overlay). Afterwards every sdkconfig of the default idf dir must lack CONFIG_NVS_ENCRYPTION=y.
+[doc('build idf_c3_nvs_store with the HMAC NVS encryption overlay and key block <key_id> in a scratch dir, check its sdkconfig; never flashed')]
+[group('build')]
+check-idf-nvs-enc-overlay key_id:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ key_id }}" in [0-5]) ;; *) echo "check-idf-nvs-enc-overlay: key_id must be an eFuse key block 0 to 5" >&2; exit 2 ;; esac
+    root="{{ justfile_directory() }}"
+    dir="{{ idf_dir }}-nvs-enc-overlay"
+    case "$dir" in /*) ;; *) dir="$root/$dir" ;; esac
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    trap 'rm -rf "$dir"' EXIT
+    printf 'CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=%s\n' "{{ key_id }}" > "$dir/sdkconfig.nvs-enc-key-id.defaults"
+    ESP_IDF_SDKCONFIG_DEFAULTS="$root/sdkconfig.defaults;$root/sdkconfig.nvs-enc-hmac.defaults;$dir/sdkconfig.nvs-enc-key-id.defaults" MCU=esp32c3 \
+        cargo build --release --target riscv32imc-esp-espidf --target-dir "$dir" -p rustyfarian-esp-idf-network \
+        --features ota,provisioning,nvs-encryption --example idf_c3_nvs_store
+    cfg=$(ls "$dir"/riscv32imc-esp-espidf/release/build/esp-idf-sys-*/out/sdkconfig | head -1)
+    for want in 'CONFIG_NVS_ENCRYPTION=y' 'CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y' 'CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID={{ key_id }}'; do
+        grep -qx "$want" "$cfg" || { echo "check-idf-nvs-enc-overlay: $want missing in $cfg" >&2; exit 1; }
+        echo "ok   $want"
+    done
+    for other in {{ idf_dir }}/*/*/build/esp-idf-sys-*/out/sdkconfig; do
+        [ -e "$other" ] || continue
+        if grep -qx 'CONFIG_NVS_ENCRYPTION=y' "$other"; then
+            echo "check-idf-nvs-enc-overlay: $other enables NVS encryption; run just clean-idf-sys before any flash" >&2
+            exit 1
+        fi
+    done
+    echo "ok   no esp-idf-sys of {{ idf_dir }} enables NVS encryption"
+
 # check all ESP-IDF domains (per-domain isolation gaps that --all-features masks)
 [group('build')]
-check-idf: check-wifi check-mqtt check-lora check-espnow check-ota-idf check-ota-ddi-idf check-provisioning check-idf-all
+check-idf: check-wifi check-mqtt check-lora check-espnow check-ota-idf check-ota-ddi-idf check-provisioning check-nvs-idf check-idf-all
 
 # check the consolidated HAL network crate stub (no-default-features, host)
 [group('build')]
@@ -293,6 +348,33 @@ alias check-provisioning-hal := check-hal-stub
 check-provisioning-hal-embassy:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features provisioning,esp32c6,unstable,rt,embassy --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features provisioning,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
+
+# check the esp-hal NVS partition (nvs, with provisioning and ota) on ESP32-C3, C6, S3 and the classic ESP32, with nvs-encryption where supported
+[group('build')]
+check-nvs-hal:
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features nvs,esp32c3,unstable,rt --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,esp32c6,unstable,rt,embassy --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32c6,unstable,rt,embassy --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,esp32s3,unstable,rt,embassy --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32s3,unstable,rt,embassy --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target xtensa-esp32-none-elf -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,esp32,unstable,rt,embassy --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target xtensa-esp32-none-elf -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32,unstable,rt,embassy --target-dir {{ hal_dir }}
+
+# lint the esp-hal NVS partition and the hal_*_nvs_store examples on ESP32-C3 (no atomic read-modify-write), C6, S3 and the classic ESP32, with nvs-encryption where supported
+[group('build')]
+clippy-nvs-hal:
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features nvs,esp32c3,unstable,rt -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32c3,unstable,rt,embassy -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32c6,unstable,rt,embassy -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32s3,unstable,rt,embassy -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target xtensa-esp32-none-elf -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32,unstable,rt,embassy -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,esp32c3,unstable,rt,embassy --example hal_c3_nvs_store --example hal_c3_provision_mqtt -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption-bench-key,esp32c3,unstable,rt,embassy --example hal_c3_nvs_store_enc -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption-bench-key,esp32c6,unstable,rt,embassy --example hal_c6_nvs_store --example hal_c6_nvs_store_enc --example hal_c6_provision_mqtt -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption-bench-key,esp32s3,unstable,rt,embassy --example hal_esp32s3_nvs_store --example hal_esp32s3_nvs_store_enc -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target xtensa-esp32-none-elf -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32,unstable,rt,embassy --example hal_esp32_nvs_store --example hal_esp32_nvs_store_enc -- -D warnings
 
 # check the esp-hal ota crate with chip + embassy features (ESP32-C6 + ESP32-C3)
 [group('build')]
@@ -446,21 +528,22 @@ check-espnow-hal:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features espnow,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
 
 [group('build')]
-check-hal: check-wifi-hal-embassy check-lora-hal check-ota-hal-embassy check-ota-ddi-hal check-provisioning-hal-embassy check-mqtt-hal-embassy check-mqtt-no-tls-hal check-mqtt-tls-hal check-espnow-hal
+check-hal: check-wifi-hal-embassy check-lora-hal check-ota-hal-embassy check-ota-ddi-hal check-provisioning-hal-embassy check-mqtt-hal-embassy check-mqtt-no-tls-hal check-mqtt-tls-hal check-espnow-hal check-nvs-hal
 
 # check juggler compiles without the `std` feature (ADR 014 §2 no_std surface)
 [group('build')]
 check-network-pure-no-std:
     cargo check -p juggler --no-default-features
-    cargo check -p juggler --no-default-features --features flash-store
-    cargo check -p juggler --no-default-features --features ota-flash-kv
     cargo check -p juggler --no-default-features --features tls
+    cargo check -p juggler --no-default-features --features nvs
+    cargo check -p juggler --no-default-features --features nvs-encryption
+    cargo check -p juggler --no-default-features --features provisioning-kv
 
 # Lints all six domains (wifi, mqtt, espnow, lora, ota, provisioning) on both RISC-V targets, plus the Xtensa targets that support them.
 # `-Zbuild-std=core,alloc` overrides the workspace [unstable] build-std default.
 [doc('run clippy on the esp-hal network crate (bare-metal targets: ESP32-C6, ESP32-C3, ESP32-S3, ESP32)')]
 [group('build')]
-clippy-hal: clippy-ota-ddi-hal clippy-mqtt-tls-hal
+clippy-hal: clippy-ota-ddi-hal clippy-mqtt-tls-hal clippy-nvs-hal
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,esp32c6,unstable,rt,embassy -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features wifi,esp32c3,unstable,rt,embassy -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features lora,esp32c6,rt -- -D warnings
@@ -585,18 +668,30 @@ test-espnow: test-wifi
 test-ota:
     cargo test --target {{ host_target }} -p juggler --features ota
     cargo test --target {{ host_target }} -p juggler --features ota-ddi
-    cargo test --target {{ host_target }} -p juggler --features ota-ddi,ota-flash-kv ota::persist::
 
 # run platform-independent provisioning unit tests (host toolchain, no ESP-IDF needed)
 [group('test & lint')]
 test-provisioning:
-    cargo test --target {{ host_target }} -p juggler --features provisioning,std
-    cargo test --target {{ host_target }} -p juggler --features provisioning,std,lora
-    cargo test --target {{ host_target }} -p juggler --features flash-store
+    cargo test --target {{ host_target }} -p juggler --features provisioning,provisioning-kv,std
+    cargo test --target {{ host_target }} -p juggler --features provisioning,provisioning-kv,std,lora
+    cargo test --target {{ host_target }} -p juggler --no-default-features --features provisioning-kv
+
+# run the NVS probe, old-log sweep and NVS encryption unit tests: plaintext only, with the encryption, and the bench-key parser (host toolchain, no ESP-IDF needed)
+[group('test & lint')]
+test-nvs:
+    cargo test --target {{ host_target }} -p juggler --no-default-features --features nvs nvs::
+    cargo test --target {{ host_target }} -p juggler --no-default-features --features nvs-encryption nvs::
+    cargo test --target {{ host_target }} -p juggler --no-default-features --features nvs-encryption-bench-key -- nvs::keys:: nvs::tests::guard::
+    cargo test --target {{ host_target }} -p juggler --no-default-features --features nvs-encryption,mock --test public_paths
+
+# known-answer check of the NVS encryption against the ESP-IDF v6.1 generator and nvs_tool.py (needs the ESP-IDF v6.1 Python environment, IDF_PYTHON)
+[group('test & lint')]
+nvs-kat:
+    scripts/nvs-kat.sh
 
 # run all platform-independent unit tests (host toolchain, no ESP-IDF needed)
 [group('test & lint')]
-test: test-backoff test-mqtt test-subscriber-thread test-wifi test-lora test-espnow test-ota test-provisioning test-hal
+test: test-backoff test-mqtt test-subscriber-thread test-wifi test-lora test-espnow test-ota test-provisioning test-nvs test-hal
 
 # ── examples ──────────────────────────────────────────────────────────────
 
@@ -695,6 +790,13 @@ save-image example image:
     fi
     FLASH_SAVE_IMAGE="{{ image }}" scripts/flash.sh "{{ example }}" "{{ hal_dir }}" "{{ idf_dir }}"
 
+# `flash`, `save-image` and so `pi-submit` run this after every ESP-IDF build: an image with CONFIG_NVS_ENCRYPTION or the HMAC
+# key protection can burn an eFuse key on a blank board (ADR 029); NVS_KEY_BURNT_BOARD=<chip> allows it for a key-burnt board only
+[doc('fail when the built ESP-IDF sdkconfig of <example> enables NVS encryption, unless NVS_KEY_BURNT_BOARD names its chip')]
+[group('examples')]
+check-nvs-enc-image example:
+    scripts/check-nvs-enc-image.sh "{{ example }}" "{{ idf_dir }}"
+
 # build, flash, and open the serial monitor (run without args to list examples)
 [group('examples')]
 run *example:
@@ -750,6 +852,20 @@ bench target *args:
 [positional-arguments]
 pi-submit board example *args:
     scripts/bench-remote-env.sh "{{ secrets_env }}" {{ bench }} --repo . submit "$@"
+
+# generate the two throwaway bench keys of one `nvs-store-enc` check into <dir> from real entropy: k1.hex for the check, k2.hex for
+# its refusal job (128 hex digits each, passed to the builds as NVS_BENCH_KEY, see bench/c3/nvs-store-enc.toml); prints short hashes only
+[doc('generate the two throwaway NVS bench keys of one nvs-store-enc check (prints short hashes only)')]
+[group('examples')]
+nvs-bench-keys dir="tmp/nvs-bench-keys":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    umask 077
+    mkdir -p "{{ dir }}"
+    for k in k1 k2; do
+        openssl rand -hex 64 | tr -d '\n' > "{{ dir }}/$k.hex"
+        printf '%s  %s/%s.hex  sha256 %s\n' "$k" "{{ dir }}" "$k" "$(shasum -a 256 "{{ dir }}/$k.hex" | cut -c1-8)"
+    done
 
 # list the bench scenarios
 [group('examples')]
@@ -831,6 +947,11 @@ clean-hal:
 [group('maintenance')]
 check-no-credential-logging:
     scripts/check-no-credential-logging.sh
+
+# check that no publish configuration (default features, published feature graph, docs.rs metadata, real `cargo publish` lines) enables the bench-only NVS key feature; verification builds with --all-features are not counted
+[group('maintenance')]
+check-no-bench-key:
+    scripts/check-no-bench-key.sh
 
 # check that library boundaries are respected (no restarts in OTA store, no reboots in provisioning)
 [group('maintenance')]
@@ -982,15 +1103,15 @@ pre-commit: fmt verify
 
 # read-only, offline, host-only gate: format check, host lints and host tests
 [group('ci')]
-verify: fmt-check clippy-pure clippy-ota-pure check-no-credential-logging check-library-never-reboots test
+verify: fmt-check clippy-pure clippy-ota-pure clippy-nvs-pure check-no-credential-logging check-no-bench-key check-library-never-reboots test
 
 # ESP-IDF device checks and lints on the workspace default RISC-V target (needs the ESP toolchain)
 [group('ci')]
-verify-idf: check check-ota-pure clippy check-idf clippy-provisioning-tests clippy-provisioning-mqtt-tests clippy-ota-ddi-idf clippy-ota-ddi-mqtt-idf clippy-mqtts-acceptance-idf clippy-espnow
+verify-idf: check check-ota-pure clippy check-idf clippy-provisioning-tests clippy-provisioning-mqtt-tests clippy-ota-ddi-idf clippy-ota-ddi-mqtt-idf clippy-mqtts-acceptance-idf clippy-espnow clippy-nvs-idf
 
 # bare-metal esp-hal device checks (needs the ESP toolchain for -Zbuild-std)
 [group('ci')]
-verify-hal: check-hal check-ota-ddi-pure check-ota-flash-kv-pure
+verify-hal: check-hal check-ota-ddi-pure check-nvs-pure
 
 # CI-equivalent: verify, deny, then the device gates
 [group('ci')]
@@ -1008,13 +1129,13 @@ ci-deny: deny
 [group('ci')]
 ci-test: test
 
-# CI job (clippy.yml): lint the pure juggler crate on the host, on stable
+# CI job (clippy.yml): lint the pure juggler crate on the host, on stable, and keep the bench-only NVS key out of every publish configuration
 [group('ci')]
-ci-clippy: clippy-pure clippy-ota-pure
+ci-clippy: clippy-pure clippy-ota-pure clippy-nvs-pure check-no-bench-key
 
-# CI job (rust.yml): workspace check and the pure OTA checks on the ESP-IDF default target
+# CI job (rust.yml): workspace check, the pure OTA and NVS checks, and the ESP-IDF NVS guard on the ESP-IDF default target
 [group('ci')]
-ci-check: check check-ota-pure check-ota-ddi-pure check-ota-ddi-idf
+ci-check: check check-ota-pure check-ota-ddi-pure check-ota-ddi-idf check-nvs-pure check-nvs-idf
 
 # CI job (rust.yml): check the Wi-Fi STA-only build with SoftAP disabled (ESP-IDF)
 [group('ci')]
@@ -1055,7 +1176,7 @@ act job="":
 
 # pre-flight release validation: version lockstep, verify, package contents, and `cargo publish --dry-run`
 [group('release')]
-release-publish-validate:
+release-publish-validate: check-no-bench-key
     scripts/release-validate.sh
 
 # check semver compatibility against v0.8.0 tag (tool-checkable crates only; manual review for cross-target crates)
@@ -1069,37 +1190,37 @@ semver:
 # happens as the ordered publish proceeds.
 [doc('pre-publish packaging validation (needs a clean tree)')]
 [group('release')]
-release-dry-run:
+release-dry-run: check-no-bench-key
     cargo publish --dry-run -p juggler --target {{ host_target }} --all-features
     cargo package --list -p rustyfarian-esp-idf-network > /dev/null
     cargo package --list -p rustyfarian-esp-hal-network > /dev/null
 
 # verify IDF network crate packages cleanly against IDF target (no upload; requires espup)
 [group('release')]
-release-dry-run-idf:
+release-dry-run-idf: check-no-bench-key
     cargo +esp publish --dry-run -p rustyfarian-esp-idf-network --target {{ idf_target }} --target-dir {{ idf_dir }}
 
 # verify HAL network crate packages cleanly against bare-metal target (no upload)
 [group('release')]
-release-dry-run-hal:
+release-dry-run-hal: check-no-bench-key
     cargo publish --dry-run -p rustyfarian-esp-hal-network -Zbuild-std=core,alloc --target {{ hal_target }} --target-dir {{ hal_dir }}
 
 # publish pure crate (juggler) to crates.io
 [confirm]
 [group('release')]
-release-publish crate:
+release-publish crate: check-no-bench-key
     cargo publish -p {{ crate }} --target {{ host_target }}
 
 # publish IDF network crate to crates.io (requires espup)
 [confirm]
 [group('release')]
-release-publish-idf:
+release-publish-idf: check-no-bench-key
     cargo +esp publish -p rustyfarian-esp-idf-network --target {{ idf_target }} --target-dir {{ idf_dir }}
 
 # publish HAL network crate to crates.io
 [confirm]
 [group('release')]
-release-publish-hal:
+release-publish-hal: check-no-bench-key
     cargo publish -p rustyfarian-esp-hal-network -Zbuild-std=core,alloc --target {{ hal_target }} --target-dir {{ hal_dir }}
 
 # ── setup ─────────────────────────────────────────────────────────────────

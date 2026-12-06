@@ -50,6 +50,38 @@ pub(crate) fn test_token() -> &'static str {
         .as_str()
 }
 
+/// NVS XTS keys for host tests: 64 bytes derived from this process's OS entropy and `seed`, for the same CodeQL reason as [`test_psk`].
+///
+/// The same `seed` gives the same keys within one process, different seeds give different keys.
+#[cfg(feature = "nvs-encryption")]
+pub(crate) fn test_nvs_keys(seed: u8) -> crate::nvs::NvsKeys {
+    crate::nvs::NvsKeys::from_test_entropy(test_entropy_bytes(seed))
+}
+
+/// 64 bytes from this process's OS entropy and `seed`; the same `seed` gives the same bytes within one process.
+#[cfg(feature = "nvs-encryption")]
+pub(crate) fn test_entropy_bytes(seed: u8) -> [u8; 64] {
+    use std::collections::hash_map::{DefaultHasher, RandomState};
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::OnceLock;
+
+    static SECRET: OnceLock<u64> = OnceLock::new();
+    let secret = *SECRET.get_or_init(|| {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u8(5);
+        hasher.finish()
+    });
+    let mut out = [0u8; 64];
+    for (i, word) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let mut hasher = DefaultHasher::new();
+        hasher.write_u64(secret);
+        hasher.write_u8(seed);
+        hasher.write_usize(i);
+        word.copy_from_slice(&hasher.finish().to_le_bytes());
+    }
+    out
+}
+
 // The whole module is already `cfg(test)`.
 mod tests {
     use super::{test_psk, test_token};

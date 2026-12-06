@@ -257,7 +257,7 @@ const _: fn() = || {
     let _: fn(&DdiHandle) -> DdiNudge = DdiHandle::nudge;
     let _: fn(&DdiHandle) -> &str = DdiHandle::nudge_topic;
     let _: fn(&DdiHandle) -> DdiStackMarks = DdiHandle::stack_high_water;
-    let _: fn(&'static crate::ota::SharedFlash) -> Result<Records, juggler::ota::StoreError> =
+    let _: fn(&crate::nvs::NvsPartition) -> Result<Records, juggler::ota::StoreError> =
         open_records;
     let _: fn(
         DdiTransportConfig,

@@ -181,11 +181,13 @@ juggler = { version = "0.9", features = ["wifi", "mqtt"] }
 ## Example
 
 ```rust
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::wifi::{WiFiManager, WiFiConfig};
 use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, MqttConfig, QoS};
 
+let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 let wifi_config = WiFiConfig::new("MyNetwork", "password123");
-let wifi = WiFiManager::new(modem, sys_loop, Some(nvs), wifi_config, None::<&mut MyLed>)?;
+let wifi = WiFiManager::new(modem, sys_loop, nvs.esp_partition(), wifi_config, None::<&mut MyLed>)?;
 
 if let Some(ip) = wifi.get_ip(10000)? {
     println!("Connected with IP: {}", ip);
@@ -240,7 +242,7 @@ let pin = PinDriver::output(peripherals.pins.gpio8)?;
 let mut led = SimpleLed::new(pin);
 
 let wifi_config = WiFiConfig::new("MyNetwork", "password123");
-let wifi = WiFiManager::new(modem, sys_loop, Some(nvs), wifi_config, Some(&mut led))?;
+let wifi = WiFiManager::new(modem, sys_loop, nvs.esp_partition(), wifi_config, Some(&mut led))?;
 ```
 
 For RGB LEDs, implement the `StatusLed` trait from `pennant`.

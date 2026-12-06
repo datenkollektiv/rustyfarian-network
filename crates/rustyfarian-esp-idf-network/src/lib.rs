@@ -12,9 +12,11 @@
 //! | `ota` | OTA boot-slot control (mark valid, roll back), NVS record store |
 //! | `ota-ddi` | credential-bound DDI transport and polling runtime (ADR 027) |
 //! | `provisioning` | SoftAP captive-portal provisioning (requires `wifi`) |
+//! | `nvs-encryption` | ESP-IDF NVS encryption with the HMAC eFuse key scheme, behind the NVS guard |
 //!
 //! Enable only the features you need; `default = []` so no domain code is
 //! compiled unless explicitly opted in.
+//! The NVS partition handle ([`nvs::NvsPartition`]) is always compiled: every store and radio manager takes it, or ESP-IDF's handle from it.
 //!
 //! ## Cargo features
 //!
@@ -62,6 +64,12 @@
 //!   LoRaWAN credentials. Requires `wifi` feature (SoftAP setup). Provides
 //!   [`provisioning::ProvisioningBuilder`] and [`provisioning::ProvisioningSession`].
 //!
+//! - **`nvs-encryption`** — [`nvs::NvsProtection::HmacKey`]: ESP-IDF's NVS encryption with the HMAC eFuse key scheme, behind the guard of [`nvs::NvsPartition::open`] (experimental).
+//!   The image needs `sdkconfig.nvs-enc-hmac.defaults` and the key block; ESP32-C3, C6 and S3 only.
+//!   Nothing here generates or burns a key.
+//!
+//! - **`nvs-encryption-bench-key`** — bench only, never in a release image: a throwaway key from `NVS_BENCH_KEY` at build time on the test partition `nvs_enc`.
+//!
 //! ## Re-export patterns
 //!
 //! Each domain module in this crate re-exports the corresponding types from
@@ -76,6 +84,9 @@
 //! - `espnow::*` exports [`espnow::EspNowDriver`], [`espnow::ScanConfig`], etc. from `juggler::espnow`
 //! - `ota::*` exports [`ota::OtaError`], [`ota::StreamingVerifier`], etc. from `juggler::ota`
 //! - `provisioning::*` exports [`provisioning::ProvisioningState`], [`provisioning::SchemaProfile`], etc. from `juggler::provisioning`
+
+/// The NVS partition of this boot (ADR 029): the guarded open every store takes.
+pub mod nvs;
 
 /// Wi-Fi STA connection manager and SoftAP lifecycle manager.
 #[cfg(feature = "wifi")]

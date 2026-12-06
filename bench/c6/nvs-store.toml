@@ -1,0 +1,24 @@
+# Cross-tier check of the NVS stores (ADR 029) on the C6: the OTA record store (namespace `ota`) and the
+# provisioning store (namespace `rf_prov`) of the `nvs` partition, written and read back through each tier's real stores.
+# The body is `examples-shared/nvs_store_app.rs`: step 1 saves the board's prior values of the keys it touches (`rej_ver`,
+# the portal-fallback counters) in its own namespace `nvs_store` and writes random test values, step 2 reads them back and
+# writes new ones, step 3 reads them back and restores the prior values exactly. Values are logged as short hashes only.
+# The remote bench keeps `nvs` between jobs, which the check relies on; run its four submissions back to back, the tier
+# alternating, and before any check that erases flash:
+#   just pi-submit c6 idf_c6_nvs_store --check nvs-store --wait   (step 1, ESP-IDF writes: `WROTE`)
+#   just pi-submit c6 hal_c6_nvs_store --check nvs-store --wait   (step 2, esp-hal reads the ESP-IDF values: `PASS`)
+#   just pi-submit c6 idf_c6_nvs_store --check nvs-store --wait   (step 3, ESP-IDF reads the esp-hal values, restores: `PASS RESTORED`)
+#   NVS_STORE_EXPECT=clean just pi-submit c6 hal_c6_nvs_store --check nvs-store --wait   (esp-hal reads that no bookkeeping is left: `PASS CLEAN`)
+# The fourth job is read-only through the stores, so the image the bench reruns before the next check writes nothing; compare its
+# `clean:` line with the `prior:` line of step 1 (same hashes).
+# The first NVS-tier image on a board that ran an esp-hal image before 0.10.0 logs `[nvs] erased N sectors of the old
+# esp-hal record log` (or `... left in place ...` when it defers), the one-time sweep, on either tier.
+# A run cut short leaves the test values; the next submission resumes from the step it finds, whichever tier runs it.
+examples = ["hal_c6_nvs_store", "idf_c6_nvs_store"]
+
+[[step]]
+say = "Wait for the NVS open and the verdict of this step (20 s settle first)"
+expect = 'NVSSTORE (hal|idf) verdict: (WROTE|PASS|PASS RESTORED|PASS CLEAN)'
+reject = 'NVSSTORE (hal|idf) verdict: FAIL|NVSSTORE (hal|idf) error|\[nvs\] .*open refused|PANIC|panicked|Guru Meditation|abort\(\)'
+timeout = 90
+arm = false       # the verdict repeats every 5 s; the open line comes before the step

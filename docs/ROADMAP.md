@@ -33,6 +33,7 @@ timeline
     Ready     : Wi-Fi portal fallback — credential and network-absent counters reopen the portal after repeated failed boots, IDF first, builds on the reason vocabulary (feature-doc)
               : ESP-NOW scan-burst TX power — scan boosts to max, near-field peers fail (feature-doc)
               : Portal defaults from build-time env — one helper builds the defaults for three consumers (feature-doc)
+              : Tier-neutral stores on NVS — implemented for 0.10.0 with opt-in encryption on both tiers, nvs-store bench checks passed on C3 C6 S3 and ESP32, the DDI tier switch in both directions on a consumer board remains as the feature gate (feature-doc)
     Near term : LoRa hardware validation deferred from 0.7.0 — Heltec V3 ESP32-S3 bench run, plus bug 007 (LoRa forces a critical-section provider)
               : LoRa pure-side polish — LoraConfig builder + from_hex_strings Result return
               : README 2D crate-status table — protocols × HAL tiers with maturity per cell, also fixes the stale stub text and the Wi-Fi/MQTT-only vision line
@@ -48,6 +49,16 @@ timeline
               : DDI TLS leftovers — foreign-origin link case of the HTTPS acceptance list on hardware
               : Remote DDI bench checks — replace local-only setup, teardown, host run and probe steps so rustyfarian-bench v0.9.0 accepts c3/ddi-idf, c3/ddi-hal and c6/ddi-idf remotely
               : Ladder closure code leftovers — TxCore Ignored action, hal connect timeout, OtaState next_state deprecation (archived ladder-closure gaps)
+              : NVS encryption eFuse key proof — burn a known HMAC key into one bench board, check that esp-hal derives the same keys as ESP-IDF, then the round trip on the default nvs partition, proves the HmacKey path of both tiers, irreversible, needs espefuse on the remote bench (feature-doc tier-neutral-stores-v1)
+              : NVS mixed-page rule — the refined probe rule, adopted 2026-12-07, refuses encrypted pages beside plaintext ones on the host, a rerun of the step-3 power-cut images is still open, and a page whose every entry run follows an erased entry still passes, for example run the keyed reading when an HMAC_UP slot exists (feature-doc tier-neutral-stores-v1)
+              : NVS encryption heap recheck — measure the encrypted store open beside a real TLS session on the ESP32-C3, ballast run left 15.7 KB free, accepted and monitored (feature-doc tier-neutral-stores-v1)
+              : DDI tier switch on a consumer board — both directions with the NVS stores, the feature gate, needs a ddi check that keeps nvs (feature-doc tier-neutral-stores-v1)
+              : NVS guard paths on hardware — MountedOutsideGuard, NeedsErase and the old-log sweep on ESP-IDF and on an old-log-only partition, small test images on the remote bench (feature-doc tier-neutral-stores-v1)
+              : Cross-tier power-cut job on ota keys — needs switchable board power on the bench (feature-doc tier-neutral-stores-v1)
+              : Host decrypt of an NVS flash dump — needs read-back of flash from the remote bench, a rustyfarian-bench request (feature-doc tier-neutral-stores-v1)
+              : Purge in esp-hal plaintext NVS mode — erased credentials stay on flash until page reclamation while ESP-IDF zeroes them, a documented tier gap (feature-doc tier-neutral-stores-v1)
+              : Old esp-hal provisioning record inside nvs — recognise the pre-0.10.0 TLV record positively and sweep it like the old record log, so boards that kept it at the nvs offset open without a manual erase (feature-doc tier-neutral-stores-v1)
+              : esp-hal provisioning default identity — DEFAULT_IDENTITY is still Open with a stale no-DDI-client comment while ESP-IDF defaults to Ddi with ota-ddi, a tier parity fix (feature-doc tier-neutral-stores-v1)
 
     Mid term  : LoRa TTN OTAA validation — first downlink (FPort 10) and session persistence remain (runbook)
               : OTA security model doc — threat model and signed-manifest question

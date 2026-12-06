@@ -92,14 +92,16 @@ Never call `MqttHandle` methods from any callback.
 `QoS`, `MqttConfig` and `LwtConfig` come from `juggler` and are shared with the bare-metal tier; the raw `client` passed to `on_connect` is an `EspMqttClient`, so convert with `to_esp_qos`.
 
 ```rust
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::wifi::{WiFiManager, WiFiConfig};
 use rustyfarian_esp_idf_network::mqtt::{to_esp_qos, MqttBuilder, MqttConfig, QoS};
 
+let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 let wifi_config = WiFiConfig::new("MyNetwork", "password123");
 let wifi = WiFiManager::new(
     modem,
     sys_loop,
-    Some(nvs),
+    nvs.esp_partition(),
     wifi_config,
     None::<&mut MyLed>
 )?;

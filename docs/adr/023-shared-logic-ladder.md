@@ -32,10 +32,9 @@ This repo differs from the siblings in three ways that change the wording, not t
 
 1. Shared logic takes the lowest rung that fits:
    - **Rung 1 — generic driver.** The flow lives in `juggler`, generic over `embedded-hal` or `embedded-storage` traits.
-     The shared instances are `juggler::lora::sx1262::init`, generic over the `embedded-hal` SPI, GPIO and `DelayNs` traits, and `juggler::provisioning::flash_store::ProvisioningStore<F: NorFlash>`, behind juggler's `flash-store` feature.
-     The hal tier uses that store through `rustyfarian_esp_hal_network::provisioning::ProvisioningStore`.
-     The IDF tier keeps its own NVS-backed store, `rustyfarian_esp_idf_network::provisioning::ProvisioningStore`, as a tier-local store.
-     That store reuses juggler's record logic through the `ProvisioningKv` port.
+     The shared instance is `juggler::lora::sx1262::init`, generic over the `embedded-hal` SPI, GPIO and `DelayNs` traits.
+     The NorFlash provisioning store `juggler::provisioning::flash_store` (feature `flash-store`) was the second instance until 0.10.0, which removed it (ADR 029).
+     Both tiers' `ProvisioningStore` now reuse juggler's record logic (`KvProvisioningStore`, feature `provisioning-kv`) through the `ProvisioningKv` port, over NVS.
    - **Rung 2 — event machine.** The core decodes samples: `update(sample, now) -> Option<Event>`.
      A tier, an ISR, or an `embedded-hal` adapter feeds it.
      The instances are `juggler::mqtt::NetworkGate`, with `feed(ready) -> Option<SessionInput>`, and two IDF-only decoders.

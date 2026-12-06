@@ -126,11 +126,16 @@ pub(crate) fn start(
         let defaults_for_load = defaults.clone();
         let device_name = device_name.clone();
         server.fn_handler("/", Method::Get, move |request| {
-            let stored = load_stored(&store_for_load);
-            let defaults = defaults_for_load.as_borrowed();
-            let prefill =
-                Prefill::select_with(stored.as_ref(), profile, &defaults, &device_name, identity);
-            let html = render_form(template, &nonce, &prefill, &FieldErrors::new(), identity);
+            let html = FormPage {
+                store: &store_for_load,
+                template,
+                nonce: &nonce,
+                profile,
+                defaults: &defaults_for_load,
+                device_name: &device_name,
+                identity,
+            }
+            .html(Notice::Errors(&FieldErrors::new()));
             let cur = state.current();
             log::debug!("GET / (state={})", cur.as_str());
             let headers = [
@@ -151,25 +156,20 @@ pub(crate) fn start(
         let defaults = defaults.clone();
         let device_name = device_name.clone();
         server.fn_handler("/save", Method::Post, move |mut request| {
+            let page = FormPage {
+                store: &store,
+                template,
+                nonce: &nonce,
+                profile,
+                defaults: &defaults,
+                device_name: &device_name,
+                identity,
+            };
             let body = match read_body(&mut request) {
                 BodyRead::Ok(b) => b,
                 BodyRead::TooLarge => {
-                    let stored = load_stored(&store);
-                    let defaults = defaults.as_borrowed();
-                    let prefill = Prefill::select_with(
-                        stored.as_ref(),
-                        profile,
-                        &defaults,
-                        &device_name,
-                        identity,
-                    );
-                    let html = render_form_with_banner(
-                        template,
-                        &nonce,
-                        &prefill,
-                        "Request body too large — please try again.",
-                        identity,
-                    );
+                    let html =
+                        page.html(Notice::Banner("Request body too large — please try again."));
                     let mut response = request.into_status_response(413)?;
                     response.write_all(html.as_bytes())?;
                     return Ok(());
@@ -205,16 +205,7 @@ pub(crate) fn start(
                 (PortalAction::RejectForm, Some(Err(errors))) => {
                     (on_event)(ProvisioningEvent::SubmissionRejected);
                     log::info!("POST /save rejected: {} field error(s)", errors.len());
-                    let stored = load_stored(&store);
-                    let defaults = defaults.as_borrowed();
-                    let prefill = Prefill::select_with(
-                        stored.as_ref(),
-                        profile,
-                        &defaults,
-                        &device_name,
-                        identity,
-                    );
-                    let html = render_form(template, &nonce, &prefill, &errors, identity);
+                    let html = page.html(Notice::Errors(&errors));
                     let mut response = request.into_status_response(400)?;
                     response.write_all(html.as_bytes())?;
                 }
@@ -245,22 +236,9 @@ pub(crate) fn start(
                             response.write_all(COMMITTED_HTML.as_bytes())?;
                         }
                         PortalAction::PersistFailed => {
-                            let stored = load_stored(&store);
-                            let defaults = defaults.as_borrowed();
-                            let prefill = Prefill::select_with(
-                                stored.as_ref(),
-                                profile,
-                                &defaults,
-                                &device_name,
-                                identity,
-                            );
-                            let html = render_form_with_banner(
-                                template,
-                                &nonce,
-                                &prefill,
+                            let html = page.html(Notice::Banner(
                                 "Could not save credentials to flash. Please try again.",
-                                identity,
-                            );
+                            ));
                             let mut response = request.into_status_response(500)?;
                             response.write_all(html.as_bytes())?;
                         }
@@ -380,6 +358,54 @@ pub(crate) fn start(
     Ok(server)
 }
 
+/// What every render of the form page needs, bundled so the page is built in one out-of-line call.
+///
+/// Inlined into an `httpd` handler, the stored record (about 1.3 KB by value) and the five-argument render calls made the
+/// Xtensa LLVM backend fail with "Incomplete scavenging after 2nd pass" on the ESP32 and S3 (the CLAUDE.md spill row).
+#[derive(Clone, Copy)]
+struct FormPage<'a> {
+    store: &'a Arc<std::sync::Mutex<ProvisioningStore>>,
+    template: &'static str,
+    nonce: &'a str,
+    profile: SchemaProfile,
+    defaults: &'a PortalDefaultsOwned,
+    device_name: &'a str,
+    identity: IdentityRule,
+}
+
+/// What the form page shows above the fields.
+#[derive(Clone, Copy)]
+enum Notice<'a> {
+    /// Per-field errors (none on a plain `GET /`).
+    Errors(&'a FieldErrors),
+    /// One banner line.
+    Banner(&'a str),
+}
+
+impl FormPage<'_> {
+    /// The form page, prefilled from the stored record, the defaults and the device name.
+    #[inline(never)]
+    fn html(&self, notice: Notice<'_>) -> String {
+        let stored = load_stored_boxed(self.store);
+        let defaults = self.defaults.as_borrowed();
+        let prefill = Prefill::select_with(
+            stored.as_deref(),
+            self.profile,
+            &defaults,
+            self.device_name,
+            self.identity,
+        );
+        match notice {
+            Notice::Errors(errors) => {
+                render_form(self.template, self.nonce, &prefill, errors, self.identity)
+            }
+            Notice::Banner(message) => {
+                render_form_with_banner(self.template, self.nonce, &prefill, message, self.identity)
+            }
+        }
+    }
+}
+
 /// Body-read outcome: the decoded body, an oversized signal, or a transport
 /// read error.
 enum BodyRead {
@@ -466,6 +492,14 @@ impl PortalDefaultsOwned {
             ota_url: &self.ota_url,
         }
     }
+}
+
+/// [`load_stored`] on the heap, out of line: the record by value would sit in the frame of [`FormPage::html`] (see there).
+#[inline(never)]
+fn load_stored_boxed(
+    store: &Arc<std::sync::Mutex<ProvisioningStore>>,
+) -> Option<Box<ProvisioningConfig>> {
+    load_stored(store).map(Box::new)
 }
 
 /// Reads the stored record for the form pre-fill.

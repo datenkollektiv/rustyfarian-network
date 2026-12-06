@@ -53,7 +53,7 @@
 //! let session = ProvisioningBuilder::new(config)
 //!     .with_status_entry("battery", "88")
 //!     .on_event(|event| log::info!("provisioning event: {event:?}"))
-//!     .start(modem, sys_loop, nvs)?;
+//!     .start(modem, sys_loop, &nvs)?;
 //!
 //! if let Some(cfg) = session.wait_committed(None) {
 //!     log::info!("provisioned SSID len={}", cfg.wifi_ssid().len());
@@ -90,12 +90,12 @@ use anyhow::Context as _;
 
 use esp_idf_svc::eventloop::{EspSystemEventLoop, EspSystemSubscription};
 use esp_idf_svc::hal::modem::Modem;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::wifi::WifiEvent;
 
 use juggler::provisioning::{format_nonce, plan_portal, PortalPlanInput};
 use juggler::wifi::Country;
 
+use crate::nvs::NvsPartition;
 use crate::wifi::{softap_mac, SoftApManager};
 
 use dns::DnsResponder;
@@ -314,7 +314,7 @@ impl<'a> ProvisioningBuilder<'a> {
         self,
         modem: Modem<'static>,
         sys_loop: EspSystemEventLoop,
-        nvs: EspDefaultNvsPartition,
+        nvs: &NvsPartition,
     ) -> anyhow::Result<ProvisioningSession> {
         let on_event: Arc<dyn Fn(ProvisioningEvent) + Send + Sync + 'static> =
             self.on_event.unwrap_or_else(|| Arc::new(|_| {}));
@@ -352,7 +352,7 @@ impl<'a> ProvisioningBuilder<'a> {
             .ap_config()
             .with_max_connections(DEFAULT_MAX_CONNECTIONS);
 
-        let softap = SoftApManager::start(modem, sys_loop.clone(), Some(nvs.clone()), ap_config)
+        let softap = SoftApManager::start(modem, sys_loop.clone(), nvs.esp_partition(), ap_config)
             .context("failed to start SoftAP")?;
 
         let ap_ip = softap.ap_ip().context("failed to read AP IP")?;

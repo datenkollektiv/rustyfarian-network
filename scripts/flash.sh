@@ -94,6 +94,44 @@ fi
 # (a saved image blanks it through the padding).
 image_args=()
 erase_args=()
+# The NVS encryption bench images of both tiers (`*_nvs_store_enc`) carry their own table with
+# the test partition `nvs_enc` next to the default `nvs`, which stays where every other image has it (partitions.nvs-enc-bench.csv).
+# Their table replaces the OTA table an `ota` example would get below (an image takes one table), and it has no otadata to erase.
+# NVS_STORE_TABLE=swap gives a `*_nvs_store` image the swapped table of the mode-change refusal check instead
+# (partitions.nvs-store-swap.csv: the default region labelled `nvs_keep`, the test region labelled `nvs`).
+own_table=""
+case "$example" in
+    *_nvs_store_enc)
+        image_args+=(--partition-table "$(cd "$SCRIPT_DIR/.." && pwd)/partitions.nvs-enc-bench.csv" --flash-size 4mb)
+        own_table=1
+        ;;
+esac
+case "${NVS_STORE_TABLE:-}" in
+    "") ;;
+    swap)
+        case "$example" in
+            *_nvs_store) ;;
+            *)
+                printf 'Error: NVS_STORE_TABLE=swap is for the *_nvs_store images only, not %s.\n' "$example" >&2
+                exit 1
+                ;;
+        esac
+        image_args+=(--partition-table "$(cd "$SCRIPT_DIR/.." && pwd)/partitions.nvs-store-swap.csv" --flash-size 4mb)
+        own_table=1
+        ;;
+    *)
+        printf 'Error: NVS_STORE_TABLE is neither empty nor swap: %s\n' "$NVS_STORE_TABLE" >&2
+        exit 1
+        ;;
+esac
+
+# The NVS store images of the classic ESP32 (`*_esp32_nvs_store`, `*_esp32_nvs_store_enc`) need the `ota` feature for the record
+# store, not an OTA layout, and there is no OTA bootloader for that chip: they keep the generic bootloader and espflash's default
+# table (or their own, see above), whose `nvs` sits where the OTA table has it (0x9000, 0x6000).
+no_ota_layout=""
+case "$example" in
+    *_esp32_nvs_store | *_esp32_nvs_store_enc) no_ota_layout=1 ;;
+esac
 
 # Extract prefix to determine HAL type
 prefix=$(printf '%s' "$example" | cut -d_ -f1)
@@ -111,7 +149,7 @@ case "$prefix" in
         chip=$(printf '%s' "$example" | cut -d_ -f2)
         bl_variant=generic
         bl_flag=""
-        if printf '%s' "$idf_features" | grep -q "ota"; then
+        if printf '%s' "$idf_features" | grep -q "ota" && [ -z "$no_ota_layout" ]; then
             bl_variant=ota
             bl_flag="--ota"
         fi
@@ -119,7 +157,7 @@ case "$prefix" in
         # If this example requires OTA, apply the OTA sdkconfig overlay (rollback + custom partition table).
         if printf '%s' "$idf_features" | grep -q "ota"; then
             workspace_root="$(cd "$SCRIPT_DIR/.." && pwd)"
-            if apply_ota_sdkconfig "$workspace_root" "$idf_dir"; then
+            if apply_ota_sdkconfig "$workspace_root" "$idf_dir" && [ -z "$own_table" ] && [ -z "$no_ota_layout" ]; then
                 # espflash must write the same two-slot table and erase otadata, so a re-flash never
                 # boots a stale slot left over from an earlier OTA test.
                 image_args+=(--partition-table "$workspace_root/partitions.ota.csv" --flash-size 4mb)
@@ -158,6 +196,9 @@ case "$prefix" in
             MCU="$mcu" cargo build --release --target "$target" --target-dir "$idf_dir" --features "$idf_features" --example "$example" -p "$pkg"
         fi
 
+        # Never flash or save an image whose sdkconfig enables NVS encryption: it can burn an eFuse key (ADR 029).
+        "$SCRIPT_DIR/check-nvs-enc-image.sh" "$example" "$idf_dir"
+
         bl=$(bootloader_cache_path "$idf_dir" "$chip" "$bl_variant")
         write_image "$idf_dir/$target/release/examples/$example" "$bl" \
             'Warning: IDF-built bootloader not cached, using espflash default (may fail on boot).'
@@ -186,12 +227,14 @@ case "$prefix" in
         # rollback-enabled bootloader so an image that never reaches mark_valid is rolled back.
         bl_variant=generic
         bl_flag=""
-        if printf '%s' "$hal_features" | grep -q "ota"; then
+        if printf '%s' "$hal_features" | grep -q "ota" && [ -z "$no_ota_layout" ]; then
             bl_variant=ota
             bl_flag="--ota"
             workspace_root="$(cd "$SCRIPT_DIR/.." && pwd)"
-            image_args+=(--partition-table "$workspace_root/partitions.ota.csv" --flash-size 4mb)
-            erase_args+=(--erase-parts otadata)
+            if [ -z "$own_table" ]; then
+                image_args+=(--partition-table "$workspace_root/partitions.ota.csv" --flash-size 4mb)
+                erase_args+=(--erase-parts otadata)
+            fi
         fi
 
         # An ota-ddi or mqtt-tls build compiles Mbed TLS with a clang that has the riscv32 and xtensa back ends.

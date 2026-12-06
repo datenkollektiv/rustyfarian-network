@@ -193,21 +193,17 @@ impl DownloadFlow {
                     result: Err(error),
                     retry_after,
                 },
-            ) => {
-                let asked = retry_after.and_then(|r| r.delay(at.wall_secs()));
-                let elapsed = at.now.saturating_sub(self.started);
-                match decide_download_retry(&error, self.attempts, elapsed, self.deadline, asked) {
-                    DownloadRetry::Retry { wait } => {
-                        self.phase = Phase::Waiting { error };
-                        DownloadFlowAction::Wait {
-                            until: at.now.saturating_add(wait),
-                            error,
-                            attempts: self.attempts,
-                        }
+            ) => match self.retry_decision(&error, retry_after, at) {
+                DownloadRetry::Retry { wait } => {
+                    self.phase = Phase::Waiting { error };
+                    DownloadFlowAction::Wait {
+                        until: at.now.saturating_add(wait),
+                        error,
+                        attempts: self.attempts,
                     }
-                    DownloadRetry::GiveUp => self.give_up(error),
                 }
-            }
+                DownloadRetry::GiveUp => self.give_up(error),
+            },
             (Phase::Waiting { error }, DownloadFlowInput::WaitEnded { cancel_requested }) => {
                 if cancel_requested {
                     self.give_up(OtaError::Cancelled)
@@ -241,6 +237,22 @@ impl DownloadFlow {
             }
             _ => DownloadFlowAction::Ignored,
         }
+    }
+
+    /// [`decide_download_retry`] for this flow at `at`.
+    // Out of line: with this call inside it, `poll::<NvsOtaKv>` (the esp-hal NVS backend) made the Xtensa LLVM backend fail with
+    // "Cannot scavenge register without an emergency spill slot" on the ESP32-S3 (CLAUDE.md spill row); the call's many
+    // by-value argument words (two `Duration`s, an `Option<Duration>`) are the likely trigger.
+    #[inline(never)]
+    fn retry_decision(
+        &self,
+        error: &OtaError,
+        retry_after: Option<RetryAfter>,
+        at: Stamp,
+    ) -> DownloadRetry {
+        let asked = retry_after.and_then(|r| r.delay(at.wall_secs()));
+        let elapsed = at.now.saturating_sub(self.started);
+        decide_download_retry(error, self.attempts, elapsed, self.deadline, asked)
     }
 
     fn next_attempt(&mut self, at: Stamp) -> DownloadFlowAction {

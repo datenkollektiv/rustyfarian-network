@@ -35,17 +35,13 @@
 //! on this tier.
 //! A runtime `log::warn!` below confirms this requirement at startup.
 //!
-//! # Flash-partition offset
+//! # NVS partition
 //!
-//! `FLASH_PARTITION_OFFSET` is set to `0x300000` (3 MiB) as a placeholder,
-//! and `just flash` installs no partition table of its own.
-//! In espflash's default 4 MiB table the `factory` app partition spans
-//! `0x10000`–`0x400000`, so this offset lies inside the running firmware's
-//! partition; nothing keeps the app image and the store apart.
-//! Before copying this example, add a dedicated `data` partition for the
-//! store to your `partitions.csv` (ADR 015: 4 KiB aligned, two sectors =
-//! 8 KiB), flash it with `espflash --partition-table`, and point the offset
-//! there.
+//! The store lives in the namespace `rf_prov` of the `nvs` partition of the
+//! partition table (espflash's default table has one), in ESP-IDF's NVS
+//! format, so an ESP-IDF image on the same board reads the same record
+//! (ADR 029). `main` opens the partition with `NvsPartition::open` after the
+//! heap is set up: `esp-nvs` keeps its page index on the heap.
 //!
 //! # Build and flash
 //!
@@ -82,6 +78,7 @@ use embassy_time::{Duration, Timer};
 use esp_backtrace as _;
 use esp_hal::timer::timg::TimerGroup;
 use esp_println::println;
+use rustyfarian_esp_hal_network::nvs::{NvsHardware, NvsPartition, NvsProtection, SharedFlash};
 use rustyfarian_esp_hal_network::provisioning::{
     DeviceName, PortalConfig, PortalDefaults, ProvisioningBuilder, ProvisioningEvent,
     ProvisioningOutcome, ProvisioningStore, SchemaProfile,
@@ -120,18 +117,6 @@ const DEVICE_NAME: &str = match option_env!("DEVICE_NAME") {
 
 /// Firmware version string shown in the portal header.
 const FIRMWARE_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Flash offset for the provisioning store (two 4 KiB sectors = 8 KiB total).
-///
-/// Set to `0x300000` (3 MiB) as a documented placeholder; in espflash's
-/// default 4 MiB table this falls inside the `factory` app partition.
-/// INTEGRATOR: give the store its own 4 KiB-aligned `data` partition in
-/// `partitions.csv` and point this constant at it (see the module docs).
-const FLASH_PARTITION_OFFSET: u32 = 0x0030_0000;
-
-/// Total size passed to `ProvisioningStore::open`.
-/// Must be >= 8192 (two 4 KiB sectors).
-const FLASH_PARTITION_SIZE: u32 = 8192;
 
 /// Lifecycle-event callback.
 /// Runs synchronously inside the HTTP task and must not block.
@@ -208,12 +193,12 @@ async fn main(spawner: Spawner) {
          Enforce with ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM=24576."
     );
 
-    // Open the flash store — `esp_storage::FlashStorage` implements `NorFlash`
-    // with a 4 KiB erase size.  The `FLASH` peripheral token is required by
-    // esp-storage since 0.9.0 for singleton ownership; it is not used at runtime.
-    let flash = esp_storage::FlashStorage::new(peripherals.FLASH);
-    let mut store = ProvisioningStore::open(flash, FLASH_PARTITION_OFFSET, FLASH_PARTITION_SIZE)
-        .expect("provisioning store open");
+    // Open the NVS partition (after the heap: `esp-nvs` keeps its page index
+    // there) and the provisioning store in its namespace `rf_prov`.
+    let flash = SharedFlash::new(peripherals.FLASH).expect("shared flash");
+    let nvs = NvsPartition::open(NvsHardware::new(flash), NvsProtection::Plaintext)
+        .expect("NVS partition open");
+    let store = ProvisioningStore::open(&nvs).expect("provisioning store open");
 
     // Check whether the device is already provisioned.
     // If so, log the stored config and idle — a real application would reboot
@@ -264,10 +249,8 @@ async fn main(spawner: Spawner) {
     // nonce in the form is the access control mechanism) and spawns the portal
     // tasks.  It starts no scheduler: `main` did that above.
 
-    // The `store` declared above is still owned here (we only enter this branch
-    // when `is_provisioned()` returned false, so no move occurred).
-    // Pass it directly to `ProvisioningBuilder::start_scheduler_running`; the
-    // builder erases the flash type behind a trait object and takes ownership.
+    // The builder takes the NVS partition: the portal persists the committed
+    // record through a store of its own in the same namespace.
 
     // Obtain a hardware RNG for the per-session CSRF nonce.
     // Since esp-hal 1.1.0, `Rng::new()` takes no peripheral argument.
@@ -301,7 +284,7 @@ async fn main(spawner: Spawner) {
 
     let session = ProvisioningBuilder::new(portal_config)
         .on_event(on_event)
-        .start_scheduler_running(spawner, peripherals.WIFI, store, rng)
+        .start_scheduler_running(spawner, peripherals.WIFI, &nvs, rng)
         .expect("provisioning start");
 
     let mac = session.ap_mac();

@@ -38,7 +38,7 @@ use rustyfarian_esp_idf_ws2812::Ws2812Rmt;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::peripherals::Peripherals;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 
 const SSID: &str = match option_env!("WIFI_SSID") {
     Some(s) => s,
@@ -59,14 +59,14 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)?;
 
     let mut led = Ws2812Rmt::new(peripherals.pins.gpio8)?;
     let mut pulse = PulseEffect::new();
 
     let config = WiFiConfig::new(SSID, password())
         .connect_nonblocking()
-        .with_peripherals(peripherals.modem, sys_loop, Some(nvs));
+        .with_peripherals(peripherals.modem, sys_loop, nvs.esp_partition());
     let wifi = WiFiManager::init(config)?;
     log::info!("Wi-Fi connect initiated");
 

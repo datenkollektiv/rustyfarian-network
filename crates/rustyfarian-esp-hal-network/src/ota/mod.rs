@@ -9,9 +9,9 @@
 //! The cooperative download deadline ([`Deadline`], [`ActivationPermit`]) and the read-error classifier ([`classify_read_error`]) are re-exported from `juggler::ota` as well.
 //!
 //! The reason codes ([`FailReason`], [`RollbackReason`]) are re-exported from `juggler::ota` as well.
-//! The persisted-record store (`OtaStore`, `OtaKv`, `reconcile_boot`, `note_boot_slot`, and their outcome and error types) is re-exported with `ota-ddi`.
+//! The persisted-record store (`OtaStore`, `OtaKv`, `reconcile_boot`, `note_boot_slot`, and their outcome and error types) is re-exported with `ota-ddi` or `nvs`.
 //! With `ota-ddi` the [`ddi`] module holds the async DDI transport (`DdiTransport`) and the DDI runtime (`DdiRuntime`, `DdiHandle`, `DdiRunner`, `DdiNudge`, `OtaFlags`) under the ESP-IDF tier's names.
-//! With `ota-ddi` this crate ships the `OtaKv` backend over raw flash (`FlashKv`), the shared flash handle (`SharedFlash`), the store opener (`open_records`) and the boot-fact reads (`read_hardware_facts`, `slot_evidence_line`, `note_boot_slot_hal`).
+//! With `ota-ddi` this crate ships the `OtaKv` backend over the NVS partition (`NvsOtaKv`, namespace `ota`), the shared flash handle (`SharedFlash`), the store opener (`open_records`) and the boot-fact reads (`read_hardware_facts`, `slot_evidence_line`, `note_boot_slot_hal`).
 //! The health verdict types (`DeadlineAction`, `HealthVerdict`) are re-exported flat.
 //!
 //! [`ImageMetadata`], [`Version`], [`OtaState`], [`StreamingVerifier`], the
@@ -60,8 +60,8 @@ pub use juggler::ota::{
     UpdateDecision, Version,
 };
 
-// The persisted-record store, used by the DDI client.
-#[cfg(any(feature = "ota-ddi", test))]
+// The persisted-record store, used by the DDI client and, with `nvs`, over `NvsOtaKv`.
+#[cfg(any(feature = "ota-ddi", feature = "nvs", test))]
 pub use juggler::ota::{
     note_boot_slot, read_with_busy_retry, reconcile_boot, slot_for_partition, slot_from_label,
     slot_label, BootDisposition, BootFault, BootOutcome, BootWarnings, BusyRetry, BusyTally,
@@ -71,9 +71,17 @@ pub use juggler::ota::{
     StoreError, StoredAttempt, UpdateSlot, FACTORY_SLOT, NVS_NAMESPACE,
 };
 
-// The NOR-flash backend of the record store (`juggler/ota-flash-kv`, enabled by `ota-ddi`).
-#[cfg(any(feature = "ota-ddi", test))]
-pub use juggler::ota::FlashKv;
+// The NVS backend of the record store (namespace `ota`, ADR 029).
+#[cfg(all(
+    feature = "nvs",
+    any(
+        feature = "esp32c3",
+        feature = "esp32c6",
+        feature = "esp32",
+        feature = "esp32s3"
+    )
+))]
+pub use crate::nvs::NvsOtaKv;
 
 // The DDI client: the transport and the ESP-IDF tier's `ota::ddi` names (ADR 022).
 #[cfg(any(
@@ -119,19 +127,17 @@ mod flags;
     )
 ))]
 mod boot_facts;
-#[cfg(any(
-    test,
-    all(
-        feature = "ota-ddi",
-        any(
-            feature = "esp32c3",
-            feature = "esp32c6",
-            feature = "esp32",
-            feature = "esp32s3"
-        )
+// The shared flash handle lives at the crate root (`nvs` needs it without `ota`); the OTA modules reach it as `super::flash`.
+#[cfg(all(
+    feature = "ota-ddi",
+    any(
+        feature = "esp32c3",
+        feature = "esp32c6",
+        feature = "esp32",
+        feature = "esp32s3"
     )
 ))]
-mod flash;
+use crate::flash;
 #[cfg(all(
     feature = "ota-ddi",
     any(

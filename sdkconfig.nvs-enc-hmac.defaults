@@ -1,0 +1,11 @@
+# NVS encryption with the HMAC eFuse key scheme (ADR 029), layered on sdkconfig.defaults via ESP_IDF_SDKCONFIG_DEFAULTS
+# for an image that opens `nvs` with `NvsProtection::HmacKey`. No build of this repository uses it by default.
+#
+# The key block is deliberately not set here: ESP-IDF v6.1 refuses to build without it (CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID
+# defaults to -1, an `#error` in nvs_sec_provider.c), so the fleet's block is passed by the build, for example
+# `just check-idf-nvs-enc-overlay <block>`, and `NvsPartition::open` refuses a protection that names another block.
+#
+# Never flash an image built with this overlay onto a board without an HMAC_UP key in that block: the guard refuses to
+# open, but firmware that calls `nvs_flash_init` itself would make ESP-IDF burn a key into it.
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y

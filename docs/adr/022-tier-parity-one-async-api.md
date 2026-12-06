@@ -144,6 +144,18 @@ That feature lets embassy-time work on both tiers.
 - **Trait objects (`dyn` port)** — rejected because traits with `async fn` are not dyn-compatible and `no_std` would need an allocator for boxing.
 - **Duplicated logic per tier** — the status quo, which let behaviour drift (suspend, reconnect latency).
 
+## Amendment 2026-12-05 — Parity includes on-flash state
+
+- Consumer code and persisted state must both be exchangeable between the tiers.
+- The on-flash format is part of the parity contract, not only the API.
+- The OTA and provisioning records use the same NVS namespaces and keys on both tiers.
+- No esp-hal code path erases or reformats the other tier's data.
+- The decision is recorded in [ADR 029](029-nvs-shared-store-on-both-tiers.md).
+- 0.10.0 gives both tiers `NvsPartition::open(hardware, protection)`; the hardware argument is the only difference, and the stores take `&NvsPartition`.
+- Recorded gaps: `HmacKey` is refused on the classic ESP32 (no HMAC peripheral) on both tiers.
+- Recorded gaps: `NvsPartition::esp_partition()` (for the radio managers), `NvsOpenError::MountedOutsideGuard` and `ota::open_store` / `open_store_in` exist on ESP-IDF only.
+- Recorded gaps: `NvsOtaKv::open_in(&nvs, namespace)` and `KvError::CODE_BUSY` exist on esp-hal only, and the esp-hal store refuses writes for the rest of the boot after an `esp-nvs` flash error.
+
 ## References
 
 - [ADR 005](005-crate-naming-for-dual-hal-drivers.md), [ADR 016](016-crate-consolidation-for-publishing.md), [ADR 017](017-mqtt-callback-threading-contract.md), [ADR 019](019-esp-hal-async-mqtt-client.md), [ADR 020](020-esp-hal-espnow-owned-radio-and-sync-shim.md), [ADR 021](021-binary-owned-providers.md) — the tier and provider decisions this one builds on

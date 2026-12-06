@@ -1,0 +1,11 @@
+# Bench only: the swapped partition table of the NVS mode-change refusal check (ADR 029, bench/<board>/nvs-store-refusal.toml);
+# scripts/flash.sh gives it to a `*_nvs_store` image built with NVS_STORE_TABLE=swap.
+# It has the same two NVS regions as partitions.nvs-enc-bench.csv, with the labels swapped, so a plaintext image opens the test region:
+# the default `nvs` region (0x9000) is labelled `nvs_keep`, which no library open and no ESP-IDF default init touches,
+# and the test region (0x12000), `nvs_enc` of the encrypted check, is labelled `nvs`.
+# A plaintext `NvsPartition::open` then probes the encrypted test data (refused) or, after the switch NVS_STORE_ERASE_TEST_PARTITION=1, writes plaintext data there.
+# Name,   Type, SubType, Offset,   Size
+nvs_keep, data, nvs,     0x9000,   0x6000
+phy_init, data, phy,     0xf000,   0x1000
+nvs,      data, nvs,     0x12000,  0x8000
+factory,  app,  factory, 0x20000,  0x1E0000
