@@ -18,29 +18,14 @@ shared-secrets/
 .claudeignore
 .codex/
 CLAUDE.md
-/inbox/
-/outbox/
-/archive/
-/audit/
-/release/
+
+# Machine-local working state: records, cross-repo requests, review queue, archive, critical-path map, hand-off note
+/var/
 
 # bench run artefacts (rustyfarian-bench): per-run serial logs and results (results record board MACs)
 bench/*/logs/
 bench/*/results.jsonl
 
-# Tool output captures
-.output.txt
-
-# local session hand-off note
-continue-here.md
-
 # Temporary script output — use tmp/ for ad-hoc script results
 tmp/*
 !tmp/.gitkeep
-
-# Local critical-path map (/critical-path), kept off git
-docs/critical-path.md
-docs/critical-path.json
-
-# Local tracking of requests to sibling repos, kept off git
-docs/feature-requests/

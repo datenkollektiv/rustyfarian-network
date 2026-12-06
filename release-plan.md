@@ -22,7 +22,7 @@ Three publishable crates are released simultaneously at version 0.4.0, with coor
 
 Before any publication attempt:
 
-- [ ] Working tree clean on `prepare-crates-publishing` (untracked `review-queue/` and `tmp/` are OK)
+- [ ] Working tree clean on `prepare-crates-publishing` (the git-ignored `var/` and `tmp/` are OK)
 - [ ] `just fmt` clean (all code formatted)
 - [ ] `just ci` passes (`verify` + `deny` + `verify-idf` + `verify-hal`: host checks and tests, advisories, both device tiers)
 - [ ] `just test` passes (all pure-crate host tests on `juggler`)
@@ -284,7 +284,7 @@ After a successful publication:
 
 - [ ] Update the root `README.md` to reference the published crates (remove git-dep examples, add crates.io version constraints)
 - [ ] Update `docs/ROADMAP.md` to reflect that Phase 5 (publication) is complete
-- [ ] Create a workspace `release/0.4.0/` subdirectory and document:
+- [ ] Write a release record to `var/release/` and document:
   - Date and time of publication
   - Which crates were published, in what order
   - Any dry-run issues encountered and how they were resolved

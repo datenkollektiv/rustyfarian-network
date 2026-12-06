@@ -1,6 +1,6 @@
 # SNTP wall clock of the esp-hal tier on the C6 (E3a): Wi-Fi up, one query through `examples/common/sntp.rs`, then `tls::set_wall_clock`.
 # Prints `[sntp] wall clock set to <secs> (<UTC>) from <server>` once, or `[sntp] wall clock not set from <server>: …` after three attempts, then `[app] idle, heartbeat` every 30 s.
-# Build variable: `NTP_SERVER` (`host` or `host:port`, default `pool.ntp.org`); the IoT network must reach it on UDP 123 (G13 in docs/critical-path.md).
+# Build variable: `NTP_SERVER` (`host` or `host:port`, default `pool.ntp.org`); the IoT network must reach it on UDP 123 (G13 in var/critical-path/critical-path.md).
 examples = ["hal_c6_sntp"]
 
 [[step]]
