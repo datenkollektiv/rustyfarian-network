@@ -304,10 +304,20 @@ fn find_partition(flash: &SharedFlash, label: &'static str) -> Result<(u32, u32)
     flash
         .with(|storage| {
             let mut buf = [0u8; PARTITION_TABLE_MAX_LEN];
-            let table = read_partition_table(storage, &mut buf).map_err(|e| {
-                log::error!("[nvs] could not read the partition table: {e:?}");
-                NvsOpenError::PartitionTable
-            })?;
+            let table = match read_partition_table(storage, &mut buf) {
+                Ok(table) => table,
+                Err(e) => {
+                    log::error!("[nvs] could not read the partition table: {e:?}");
+                    // The partition-table reader reports every flash failure as a bare `StorageError`; read again to name it.
+                    let mut probe = [0u8; 32];
+                    log::error!(
+                        "[nvs] partition table probe: flash capacity {} B, direct read at 0x8000: {:?}",
+                        storage.capacity(),
+                        storage.read(0x8000, &mut probe)
+                    );
+                    return Err(NvsOpenError::PartitionTable);
+                }
+            };
             let found = table
                 .iter()
                 .find(|entry| {

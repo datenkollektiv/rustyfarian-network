@@ -152,9 +152,17 @@ nvs = [
     "dep:esp-storage",
     "dep:esp-bootloader-esp-idf",
 ]
+# flash-size-fallback: stopgap for esp-storage 0.10.0, which reads flash size 0 from a JEDEC ID missing from
+# its table (seen on an ESP32-C3 devkit) and then rejects every flash access with OutOfBounds, so the NVS open
+# fails and an OTA image rolls back. With it, `SharedFlash::new` takes the size from the bootloader image
+# header and repairs the private capacity field after verifying which word it is (one `unsafe` write, only
+# when the size read is 0, logged). Off by default; enable it on a board with such a flash. Removed once
+# esp-storage falls back to the header or the ROM size itself. A `FlashStorage` the firmware creates itself
+# is not repaired; reach the repaired one through `SharedFlash::with`.
+flash-size-fallback = ["nvs"]
 # nvs-encryption: `NvsProtection::HmacKey`, ESP-IDF v6.1 NVS encryption with keys derived from an HMAC_UP
 # eFuse key by the HMAC peripheral (ESP32-C3, C6, S3; refused on the classic ESP32). Opt-in per image:
-# it adds software AES to the image. The HMAC path is unverified on hardware (ADR 029).
+# it adds software AES to the image. Experimental: the HMAC path is unverified on hardware on both tiers (ADR 029).
 nvs-encryption = ["nvs", "juggler/nvs-encryption"]
 # Bench only, never for a release image: `NvsProtection::BenchKey` with the throwaway key of
 # `NVS_BENCH_KEY` (build time) on the test partition `nvs_enc`; `just check-no-bench-key` guards releases.

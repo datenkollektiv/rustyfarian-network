@@ -2,12 +2,13 @@
 
 ## Status
 
-Proposed (2026-12-05), implemented for 0.10.0 (2026-12-07); design approval waits on the open items below.
+Accepted (2026-12-08); proposed 2026-12-05, implemented for 0.10.0 (2026-12-07).
 
 - It supersedes [ADR 015](015-esp-hal-provisioning.md) §4 and its "On declining NVS interop" consequence, and it extends [ADR 022](022-tier-parity-one-async-api.md) to on-flash state.
 - The implementation follows the maintainer decisions of 2026-12-05 and 2026-12-06; see Implementation (2026-12-07) for what ran on hardware.
 - The refined page-level `Mixed` rule (decision 9) was adopted by the maintainer on 2026-12-07; its residual blind spot stays open.
-- The feature gate, a DDI switch in both directions on a consumer board, is still open.
+- The feature gate, a DDI switch in both directions, passed on 2026-12-09 on the remote bench (both directions, C3 and C6) and, with the consumer-board run of 2026-12-07, was closed by the maintainer; it gated the feature's release sign-off, not the design.
+- Required before 0.10.0 (2026-12-08): the DDI tier switch in both directions, with the prepared `ddi-tls-switch` checks for C3 and C6, which passed on 2026-12-09; accepted limits and roadmap items: see Open Questions.
 - The eFuse key proof (the `HmacKey` source on hardware, both tiers) is a separate roadmap item and gates only the production key source.
 - The feature doc is [tier-neutral-stores-v1](../features/tier-neutral-stores-v1.md).
 - A pending LTE proposal from a consumer also uses the number 029 and needs renumbering if it is taken.
@@ -39,6 +40,7 @@ Both tiers map `ota_0` and `ota_1` to slot ids 0 and 1, and any other label to t
    These are the `FlashKv` record log (`juggler` feature `ota-flash-kv`, `crates/juggler/src/ota/persist/flash_kv.rs`, used by `src/ota/records.rs` of the hal crate) and the provisioning TLV record with the A/B double-buffered store of ADR 015 §4 (`juggler` feature `flash-store`).
 5. There is no migration for existing esp-hal devices.
    None are in the wild, and an existing one is re-provisioned through the portal; its old record log in `nvs` is discarded by the sweep (decision 12), and the provisioning TLV region at its raw offset is left alone.
+   A pre-0.10.0 provisioning record that sits on the `nvs` partition's range is refused at every open as `Unreadable::Foreign` until `nvs` is erased once, with nothing written; the sweep never erases it (host-tested 2026-12-08).
    So erasing `nvs` sanitises only a device provisioned through NVS alone; an upgraded esp-hal device also needs its old TLV region wiped, or a full-chip erase and re-provisioning when that offset is unknown.
 6. NVS encryption is part of this feature on both tiers, opt-in per image.
    The encryption code lives in this repository, and `esp-nvs` is not patched, forked or vendored.
@@ -145,6 +147,8 @@ This round ran on the host only, and nothing ran on hardware.
 - The `FlashKv` record log (`ota-flash-kv`), the provisioning TLV store (`flash-store`) and `OtaKv::newer_record_lost` are removed.
 - The spike examples and their bench checks are removed; they stay in commit `f69eab8`, which the Spike Evidence above refers to.
 - `just nvs-kat` checks the cipher and the key derivation against the ESP-IDF v6.1 generator and validates images with `nvs_tool.py`.
+- 2026-12-08: `ota::persist::tests::cross_tier` in `juggler` tests the cross-tier boot reconciliation on the host, the characterisation tests in the esp-hal crate's `nvs/tests.rs` pin the refusal of an old provisioning record on the `nvs` range, and the single-leg switch checks `ddi-tls-switch` and `ddi-tls-switch-mirror` for C3 and C6 are added but have not run.
+- 2026-12-09: on the remote bench at commit `a75cbda` (no library source changed against it), the checks `ddi-tls-switch` and `ddi-tls-switch-mirror` passed 6 of 6 steps on the ESP32-C3 Super Mini and the ESP32-C6-DevKitC-1, so the DDI switch ran in both directions on both chips with update 1.2.0 against lab hawkBit 1.2.0; on every leg the new tier's first boot opened `nvs` in plaintext, read the attempt record the other tier wrote, marked the image healthy and delivered one verdict, which the lab server showed as `finished`.
 
 <details>
 <summary>Hardware runs of the implementation (2026-12-06 and 2026-12-07)</summary>
@@ -155,7 +159,7 @@ This round ran on the host only, and nothing ran on hardware.
 - Remote bench, 2026-12-07, after the review fixes (refined `Mixed` rule, stock key scheme disarmed): `nvs-store`, now ending on a read-only esp-hal `clean` job, passed again on the C3, C6, S3 and classic ESP32, and `nvs-store-enc` on the C3, C6 and S3.
 - The new check `nvs-store-refusal` passed on the C3, C6 and S3: through `NvsPartition::open` on both tiers, a plaintext open of the encrypted test data was refused as `unreadable (mismatch)` and a keyed open of plaintext data as `plaintext`, with every hashed region unchanged; it uses the swapped bench table `partitions.nvs-store-swap.csv`, which labels the test region `nvs`, so the default `nvs` region is only hashed, never opened.
 - On the classic ESP32 an `HmacKey` open was refused with `Unsupported::NoHmacPeripheral` on both tiers (`bench/esp32/nvs-store-enc.toml`), with `nvs` unchanged.
-- Not run on hardware: the `HmacKey` path on either tier, the old-log sweep on the ESP-IDF tier and of a partition holding only old-log sectors (the esp-hal sweep beside a valid NVS page ran once, on the C6 on 2026-12-06, erasing 4 sectors), the ESP-IDF `MountedOutsideGuard` and `NeedsErase` paths, and the DDI tier switch on a consumer board.
+- Not run on hardware: the `HmacKey` path on either tier, the old-log sweep on the ESP-IDF tier and of a partition holding only old-log sectors (the esp-hal sweep beside a valid NVS page ran once, on the C6 on 2026-12-06, erasing 4 sectors), the ESP-IDF `MountedOutsideGuard` and `NeedsErase` paths, and the DDI tier switch on a consumer board (the switch ran on the bench C3 and C6 on 2026-12-09, see the implementation list above).
 
 </details>
 
@@ -175,7 +179,8 @@ This round ran on the host only, and nothing ran on hardware.
 - `esp-nvs` 0.6.3 power-cut recovery gaps are inherited by esp-hal, and they also occur without encryption.
 - The cross-tier lost-bitmap difference constrains the OTA record write order, which must tolerate either outcome on both tiers.
 - The OTA key layout becomes a cross-tier contract, so a key change touches both tiers (see [ADR 018](018-ota-consumer-runtime-in-library.md)).
-- The cross-tier reconcile path is not verified.
+- The cross-tier reconcile path is verified on the host (`ota::persist::tests::cross_tier`, 2026-12-08) and on hardware in both directions on the C3 and C6 (2026-12-09); a cross-tier fall-back is host-tested only.
+- A pre-0.10.0 esp-hal provisioning record on the `nvs` range is refused at every open until `nvs` is erased once, so the portal cannot store a record before then; firmware should tell the user when `NvsPartition::open` is refused (host-tested 2026-12-08).
 - The page-level `Mixed` check as first written (any valid page with WRITTEN entries and no hit) refused the right key or mode on torn-blob pages of real `esp-nvs` power cuts.
   The refined rule (2026-12-07) does not count a miss that continues a run of orphan payload after an erased entry, as long as the erased entry's span when it verifies as a header, up to the next blank or verified entry when it does not.
   On the host it refuses no right reading in the step 2 corpora, the verifier's F1 and F2 sweeps and the in-tree power-cut sweep, and it refuses verifier case E (plaintext pages beside encrypted ones); it has not run on hardware, and the maintainer adopted it on 2026-12-07.
@@ -204,14 +209,16 @@ This round ran on the host only, and nothing ran on hardware.
 
 ## Open Questions
 
-- The feature gate is open: a DDI switch in both directions on a consumer board, which needs the lab DDI setup and a `ddi-tls-*` check that keeps `nvs`.
-- The `HmacKey` path on hardware (both tiers) is open until the eFuse key proof, a roadmap item.
-- Which of the bench steps not done (see Bench Round and Implementation) the maintainer requires before design approval is open.
-- The remaining blind spot of the refined page-level `Mixed` rule (decision 9) is open; closing it is a roadmap item, for example running the keyed reading in plaintext firmware when an HMAC_UP slot exists.
-- One encryption-specific case under a sampled partial-erase model (a page left not blank but not initialised) is open.
-- The cross-tier reconcile verification is open.
+- Answered 2026-12-09, the feature gate (required before 0.10.0 on 2026-12-08): the DDI switch passed in both directions on the bench C3 and C6 with `ddi-tls-switch` and `ddi-tls-switch-mirror` at commit `a75cbda`, and the maintainer closed the gate with the consumer-board run of 2026-12-07.
+- Accepted limit (2026-12-08): the `HmacKey` path on hardware (both tiers) is open until the eFuse key proof, a roadmap item; the feature is labelled experimental until then.
+- Answered 2026-12-08: the maintainer requires only the DDI tier switch in both directions, with serial evidence from a known commit, before design approval; the other bench steps not done (see Bench Round and Implementation) are accepted limits or roadmap items.
+- Accepted limit (2026-12-08): the remaining blind spot of the refined page-level `Mixed` rule (decision 9) is open; closing it is a roadmap item, for example running the keyed reading in plaintext firmware when an HMAC_UP slot exists.
+- Accepted limit (2026-12-08): one encryption-specific case under a sampled partial-erase model (a page left not blank but not initialised) is open.
+- Answered 2026-12-09, the cross-tier reconcile question: verified on hardware in both directions on the C3 and C6 with the switch checks; the fall-back case is host-tested only and stays a roadmap item.
+- Old esp-hal provisioning record inside `nvs` (2026-12-08): refused as foreign at every open and never erased, which is accepted for 0.10.0 with the one-time erase of `nvs` documented; the positive-recognition sweep is a roadmap item.
+- Accepted limits and roadmap items (2026-12-08): the old-log sweep on the ESP-IDF tier and on an old-log-only partition, the ESP-IDF `MountedOutsideGuard` and `NeedsErase` paths, the cross-tier lost-bitmap job on `ota` keys, and a host decrypt of a flash dump are roadmap items; the ESP-IDF wrong-key mount control, power loss during a layer write, and the page-level `Mixed` refusal on hardware with its blind spot are accepted limits.
 - Wi-Fi/PHY data in the shared partition is covered for reads and writes on the S3 only.
-- The fallback if `esp-nvs` loses its maintainer is open; the pin is exact (`=0.6.3`), and a bump reruns `just nvs-kat` and the host tests.
+- Accepted limit (2026-12-08): the fallback if `esp-nvs` loses its maintainer is open; the pin is exact (`=0.6.3`), and a bump reruns `just nvs-kat` and the host tests.
 - The classic ESP32 production key source (flash encryption with an `nvs_keys` partition) stays out of scope.
 - Answered 2026-12-06: the key scheme is ESP-IDF's HMAC eFuse derivation on the ESP32-C3, C6 and S3 (decision 6), the encrypted open's heap on the C3 (1180 B, 15720 B left from 16900 B) is accepted and monitored with a real-TLS recheck on the roadmap, and the old record log's sectors are removed by the sweep of decision 12.
 

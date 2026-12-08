@@ -45,6 +45,7 @@ provisioning-kv = ["provisioning", "dep:anyhow"]
 nvs = ["dep:embedded-storage"]
 # ESP-IDF v6.1 NVS encryption (XTS-AES-256 per entry, software AES): the cipher, the HMAC key
 # derivation over a tier's `nvs::HmacUpstream`, and the encrypting `NorFlash` layer. no_std, no alloc.
+# Experimental: the HMAC key path is unverified on hardware on both tiers until the eFuse key proof (ADR 029).
 nvs-encryption = ["nvs", "dep:aes", "dep:zeroize"]
 # Bench only: the throwaway key of `nvs::NvsProtection::BenchKey`, read from `NVS_BENCH_KEY` at
 # build time. Never enabled by a release image; `just check-no-bench-key` guards the publish configurations.

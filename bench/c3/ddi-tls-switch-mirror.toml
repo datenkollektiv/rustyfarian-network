@@ -1,0 +1,63 @@
+# DDI switch from the esp-hal tier to the ESP-IDF tier on the C3 Super Mini (mirror of c3/ddi-tls-switch, 0.10.0 gate, docs/features/tier-neutral-stores-v1.md):
+# hal_c3_ddi_tls at 1.0.0 boots, then takes the ESP-IDF image idf_c3_ddi_tls at V over DDI (https://, mqtts:// nudge), and the ESP-IDF image must read the attempt
+# the esp-hal tier wrote (`[ota] boot slot noted: Activated`), open `nvs` in plaintext mode, turn healthy with mqtts:// up and deliver its verdict once.
+# One leg per submission, as the single-tier checks `c3/ddi-tls-hal` and `c3/ddi-tls-idf`; the rules and the not-covered list are those of c3/ddi-tls-switch.
+# Run the two submissions back to back on the same board without erasing `nvs` in between (bench/runbook/ddi-tls.md, section "Switch between the tiers").
+# The operator prepares by hand before the submission as in that section:
+#   source tmp/ddi-tls-c3-vars.sh; export DDI_BASE_URL=https://<ipv4>:8443/DEFAULT DDI_CA_CERT=tmp/ddi-lab-ca/ca.pem MQTT_HOST=<ipv4> MQTTS_PORT=8448; export V=<version>
+#   just ddi-bundle idf_c3_ddi_tls "$V"; just ddi-publish idf_c3_ddi_tls "$V"; just ddi-target-reset
+#   FIRMWARE_VERSION=1.0.0 just pi-submit c3 hal_c3_ddi_tls --check ddi-tls-switch-mirror --wait   (or just bench c3 ddi-tls-switch-mirror --port <port>)
+#   once `[app] nudge topic ... registered` is up, from a second terminal: just ddi-assign idf_c3_ddi_tls "$V"
+# V is above 1.0.0 and not yet used on this controller id.
+# The clock here is the esp-hal SNTP helper (pool.ntp.org, UDP 123), so the first step's clock line is `[sntp] wall clock set to`.
+examples = ["hal_c3_ddi_tls"]
+
+[[step]]
+say = "1.0.0 starts on c3-supermini with an https:// base URL and the mqtts:// nudge; nvs opens in plaintext mode and the boot records are read"
+arm = false       # printed during the reset, before the step
+expect = ['DDI example 1\.0\.0 starting on c3-supermini \(esp32c3\): .*mqtt=mqtts://\S+ .*base_url=https://', '\[nvs\] nvs at 0x9000 \(6 sectors\) open: plaintext, .*\(accepted', '\[ota\] boot slot noted: \w+']
+reject = '\[app\] refusing to start|PANIC|panicked|Guru Meditation|abort\(\)|the OTA records are unreadable|reported 1005|records_unreadable verdict|the boot slot was not noted|\[nvs\] .*(open refused|\(refused\)|cannot be opened|did not mount|would erase|erased \d+ sectors|left in place|not probing|unusable geometry|flash error|could not read the partition table|has no NVS partition)|TargetToken|Authorization|token[=: ]+[0-9a-f]{32}|WIFI_PASS|MQTT_PASS|password(?!: (present|absent)\))|(?<!-)PSK'
+timeout = 60
+
+[[step]]
+say = "Check the signal of the joined AP (warns below -75 dBm)"
+expect = 'link up #1(?! .*rssi -(7[6-9]|[89]\d) dBm)'
+reject = 'rssi -(7[6-9]|[89]\d) dBm'
+timeout = 90
+optional = true
+arm = false
+
+[[step]]
+say = "The SNTP helper sets the wall clock before the first TLS connect, then the nudge topic is registered"
+arm = false
+expect = ['\[sntp\] wall clock set to \d+ from \S+', '\[app\] nudge topic \S+ registered']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|the boot slot was not noted|\[nvs\] .*(open refused|\(refused\)|cannot be opened|did not mount|would erase|erased \d+ sectors|left in place|not probing|unusable geometry|flash error|could not read the partition table|has no NVS partition)|\[sntp\] wall clock not set|TLS connects wait for the wall clock|\[mqtt\] mqtts:// attempt skipped|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \(|TargetToken|Authorization|token[=: ]+[0-9a-f]{32}|WIFI_PASS|MQTT_PASS|password(?!: (present|absent)\))|(?<!-)PSK'   # ESP-ROM / rst: is a reboot
+timeout = 120     # Wi-Fi may take up to 60 s, then the clock
+
+[[step]]
+say = "Assign V now (second terminal: just ddi-assign idf_c3_ddi_tls $V): the ESP-IDF image is admitted"
+arm = false
+expect = '\[ota\] deployment (?P<a>\d+) admitted: version (?P<v>\d+\.\d+\.\d+)'
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|is already closed|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)|TargetToken|Authorization|token[=: ]+[0-9a-f]{32}|WIFI_PASS|MQTT_PASS|password(?!: (present|absent)\))|(?<!-)PSK'
+timeout = 600
+
+[[step]]
+say = "The admitted deployment is downloaded over https:// and the same action selects the boot slot"
+arm = false
+expect = ['DDI download from https://', '\[ota\] action (?P=a): boot slot selected; restarting in \d+ ms']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|refused: |download of action \d+ failed|checksum_mismatch|rolling back|\[app\] refusing to start|is already closed|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)|TargetToken|Authorization|token[=: ]+[0-9a-f]{32}|WIFI_PASS|MQTT_PASS|password(?!: (present|absent)\))|(?<!-)PSK'
+timeout = 300
+
+[[step]]
+say = "The ESP-IDF image V boots and reads the records the esp-hal tier wrote: the attempt is noted Activated, nvs opens in plaintext mode, its clock is set, it turns healthy and its verdict is delivered once"
+arm = false
+expect = ['DDI example (?P=v) starting on c3-supermini \(esp32c3\): .*mqtt=mqtts://', '\[nvs\] nvs at 0x9000 \(6 sectors\) open: plaintext, .*\(accepted', '\[ota\] boot slot noted: Activated', '\[app\] SNTP started, clock set', '\[app\] nudge topic \S+ registered', '\[ota\] image (?P=v) is healthy; the slot is marked valid', '\[ota\] verdict for action (?P=a) delivered; the action is closed']
+reject = 'the OTA records are unreadable|reported 1005|records_unreadable verdict|the boot slot was not noted|\[nvs\] .*(open refused|\(refused\)|cannot be opened|did not mount|would erase|erased \d+ sectors|left in place|not probing|unusable geometry|flash error|could not read the partition table|has no NVS partition)|refused: |download of action \d+ failed|checksum_mismatch|rolling back|is already closed|refused: another verdict|never applied again|deployment \d+ admitted|clock not set after \d+ s|\[app\] refusing to start|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)|TargetToken|Authorization|token[=: ]+[0-9a-f]{32}|WIFI_PASS|MQTT_PASS|password(?!: (present|absent)\))|(?<!-)PSK'
+timeout = 240
+
+[[step]]
+say = "The ESP-IDF image V keeps running: the status line shows mqtts:// connected and the free heap, and no second verdict or admission follows"
+arm = false
+expect = '\[app\] DDI: .*mqtt connected true, .*heap free \d+ B'
+reject = 'mqtt connected false|admitted: version|delivered; the action is closed|is already closed|refused: another verdict|never applied again|the OTA records are unreadable|reported 1005|records_unreadable verdict|the boot slot was not noted|\[nvs\] .*(open refused|\(refused\)|cannot be opened|did not mount|would erase|erased \d+ sectors|left in place|not probing|unusable geometry|flash error|could not read the partition table|has no NVS partition)|MbedtlsError\(-32512|DDI TLS not started|not started: the scheme|TLS handshake with \S+ failed|mbedtls_ssl_handshake returned|tls write interrupted|download from http://|mqtt://|PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \(|TargetToken|Authorization|token[=: ]+[0-9a-f]{32}|WIFI_PASS|MQTT_PASS|password(?!: (present|absent)\))|(?<!-)PSK'
+timeout = 60      # the status line repeats every 30 s

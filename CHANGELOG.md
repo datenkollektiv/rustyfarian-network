@@ -10,14 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `NvsPartition::open(hardware, protection)` on both tiers keeps the OTA records and the provisioning record in the standard `nvs` partition, so a device switches tiers without losing them ([tier-neutral-stores-v1](docs/features/tier-neutral-stores-v1.md)).
-- Opt-in NVS encryption (`nvs-encryption`, `NvsProtection::HmacKey`) in ESP-IDF's format on the ESP32-C3, C6 and S3; the esp-hal key path is unverified on hardware ([ADR 029](docs/adr/029-nvs-shared-store-on-both-tiers.md)).
+- Experimental opt-in NVS encryption (`nvs-encryption`, `NvsProtection::HmacKey`) in ESP-IDF's format on the ESP32-C3, C6 and S3: the `HmacKey` path has not run on hardware on either tier yet, and only the format, layer and probe passed bench checks with a throwaway key on a test partition ([ADR 029](docs/adr/029-nvs-shared-store-on-both-tiers.md)).
+- Known limits: a plaintext open still accepts a page of the other reading whose every written run follows an erased entry, and the mount erases those entries; esp-hal plaintext mode keeps erased or replaced values, credentials included, on flash until page reclamation, so a full wipe erases the `nvs` row ([ADR 029](docs/adr/029-nvs-shared-store-on-both-tiers.md)).
 - `just check-no-bench-key` fails `just verify` and the release recipes when a publish configuration enables the bench-only `nvs-encryption-bench-key`.
+- Experimental esp-hal feature `flash-size-fallback` for boards whose flash ID `esp-storage` 0.10.0 does not know: it reads the flash size as 0, so every flash access fails with `OutOfBounds`, the NVS open fails and an OTA image rolls back.
+- With it, `SharedFlash::new` takes the size from the bootloader image header and repairs the private capacity field after verifying which word it is, only when the size read is 0, with a warning in the log.
+- A stopgap with one `unsafe` write, off by default, removed as soon as `esp-storage` handles an unknown ID itself.
+- `SharedFlash::with` is public on esp-hal (experimental): it runs a short closure on the one shared `FlashStorage`, the repaired one under `flash-size-fallback`; a `FlashStorage` the firmware creates itself is not repaired.
+- A failed NVS partition-table read on esp-hal now also logs the flash capacity and the raw flash error.
 
 ### Changed
 
 - **Breaking:** the stores take `&NvsPartition` on both tiers (`open_records`, `ProvisioningStore::open`, the provisioning builders, `WifiMqttBoot::load*`, the portal runners), so firmware opens NVS once, first ([tier-neutral-stores-v1](docs/features/tier-neutral-stores-v1.md#migration-0100)).
 - **Breaking:** ESP-IDF firmware replaces `EspDefaultNvsPartition::take()` with `NvsPartition::open` and passes `nvs.esp_partition()` to the radio managers; a full partition is reported (`NeedsErase`), never erased.
 - **Breaking:** esp-hal devices are re-provisioned: the first open erases the old record log in `nvs`, and `KvProvisioningStore` now needs juggler's `provisioning-kv` feature and an `anyhow` without `std`.
+- An esp-hal device whose pre-0.10.0 provisioning record sits on the `nvs` partition's range is refused at every open (`Unreadable::Foreign`) until `nvs` is erased once; the erase also removes the old credentials there ([migration](docs/features/tier-neutral-stores-v1.md#migration-0100)).
 - `ProvisioningStore::erase_all` returns `Err` when a removal fails instead of reporting success on both tiers; a retry finishes the erase.
 - `ProvisioningStore::save` fails when it cannot remove a cleared MQTT credential, a dropped extra or the other profile's keys, and records its extras in a new `extras_gc` key first, so an interrupted save leaves nothing `erase_all` misses.
 - The ESP-IDF provisioning backend replaces strings atomically (`nvs_set_str`, as the OTA backend does), and an extra field name with a comma is refused by the portal form and by `save`; `save` and `erase_all` still remove such an extra stored by an older firmware.

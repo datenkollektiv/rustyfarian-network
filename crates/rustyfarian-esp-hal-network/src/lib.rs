@@ -35,7 +35,7 @@
 //! | `tls` | The shared TLS stack (Mbed TLS, its generator, the wall clock, `tls::set_wall_clock`); builds Mbed TLS from source, needs `CLANG_PATH` (implies `embassy`; enabled by `ota-ddi` and `mqtt-tls`) |
 //! | `provisioning` | SoftAP captive portal and the NVS credential store (implies `wifi` + `embassy` + `nvs`) |
 //! | `nvs` | The NVS partition (`NvsPartition`), the shared flash handle (`SharedFlash`); the firmware brings the global allocator |
-//! | `nvs-encryption` | `NvsProtection::HmacKey`: NVS encryption with HMAC eFuse keys (implies `nvs`; `esp32c3`, `esp32c6`, `esp32s3`; unverified on hardware) |
+//! | `nvs-encryption` | `NvsProtection::HmacKey`: NVS encryption with HMAC eFuse keys (implies `nvs`; `esp32c3`, `esp32c6`, `esp32s3`; experimental, unverified on hardware) |
 //! | `embassy` | Async executor + embassy-net stack |
 //! | `esp32c3` | Target chip ESP32-C3 |
 //! | `esp32c6` | Target chip ESP32-C6 |
@@ -104,6 +104,10 @@ pub mod nvs;
     )
 ))]
 mod flash;
+
+// The `flash-size-fallback` stopgap (`flash_size`): the header decoder and the capacity-slot finder, host-tested.
+#[cfg(any(feature = "flash-size-fallback", test))]
+mod flash_size;
 
 #[cfg(any(feature = "tls", test))]
 // `ota-ddi` and `mqtt-tls` use the stack; `tls` alone compiles it unused.

@@ -1,0 +1,31 @@
+# SmartUSBHub gate (rustyfarian-bench slice 2): a cold boot and a lost USB host through the hub.
+# Needs the C6 on a mapped hub channel of the bench host (`rustyfarian-bench hub map`); unattended.
+# `link up #1` is printed once per boot, so it proves a fresh boot after the power cycle and,
+# as a reject, the absence of one after the data lines come back.
+examples = ["hal_c6_connect_async_led"]
+
+[[step]]
+say = "Boot: wait for the DHCP lease"
+expect = '[Cc]onnected \W+ IP: '
+timeout = 150     # a device still blocked from a previous run backs off up to 30 s
+arm = false       # printed during the reset, before the step
+
+[[step]]
+say = "Cold boot through the hub: channel off 2 s, then on; a fresh boot connects again"
+power = "cycle"
+expect = ['link up #1', '[Cc]onnected \W+ IP: ']
+timeout = 150
+arm = false
+
+[[step]]
+say = "No USB host for 15 s: data lines cut, the board keeps its power"
+data = "off"
+duration = 15
+arm = false
+
+[[step]]
+say = "USB is back and the board never rebooted"
+data = "on"
+duration = 20
+arm = false
+reject = 'PANIC|panicked|Guru Meditation|abort\(\)|ESP-ROM:|rst:0x[0-9a-f]+ \(|link up #1 '

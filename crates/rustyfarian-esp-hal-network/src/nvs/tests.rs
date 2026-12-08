@@ -13,7 +13,10 @@ use embedded_storage::nor_flash::{ErrorType, NorFlash, ReadNorFlash};
 use esp_nvs::platform::{software_crc32, Crc};
 use esp_nvs::Nvs;
 use juggler::nvs::mock::{TestFlash, TestFlashError};
-use juggler::nvs::{pre_mount, ProbeDecision, ProbeMode, Sweep, PAGE_SIZE};
+use juggler::nvs::{
+    pre_mount, NvsClass, NvsOpenRefusal, PreMountError, ProbeDecision, ProbeMode, Sweep,
+    Unreadable, PAGE_SIZE,
+};
 use juggler::ota::persist::{KvError, KvStr, OtaKv, OtaStore};
 use juggler::ota::{SlotId, Version};
 
@@ -528,6 +531,189 @@ fn the_old_log_sweep_erases_exactly_the_old_log_sectors_beside_nvs_pages() {
     }
     let (mut nvs, _) = mount(after);
     check_base(&mut nvs, "after the sweep");
+}
+
+/// A sector of the pre-0.10.0 provisioning TLV record (`juggler` `flash-store`, v0.9.0), built from its documented layout.
+///
+/// `[magic:u32 LE = 0x5246_5052][layout_ver = 1][seq:u32 LE][record_len:u16 LE][profile_len:u8][profile][TLV: tag, len, value ...][crc32 LE]`, padded with `0xFF`.
+/// The store kept two such sectors (A/B) at a firmware-chosen offset, never inside `nvs` in a shipped example.
+fn old_tlv_sector(seq: u32) -> Vec<u8> {
+    let mut s = Vec::new();
+    s.extend_from_slice(&0x5246_5052u32.to_le_bytes());
+    s.push(1);
+    s.extend_from_slice(&seq.to_le_bytes());
+    s.extend_from_slice(&[0, 0]);
+    let profile = b"wifi_mqtt";
+    s.push(profile.len() as u8);
+    s.extend_from_slice(profile);
+    for (tag, value) in [(0x01u8, &b"iot"[..]), (0x02, b"wifi-credential-sentinel")] {
+        s.push(tag);
+        s.push(value.len() as u8);
+        s.extend_from_slice(value);
+    }
+    let len = (s.len() + 4) as u16;
+    s[9..11].copy_from_slice(&len.to_le_bytes());
+    let crc = software_crc32(0, &s);
+    s.extend_from_slice(&crc.to_le_bytes());
+    s.resize(PAGE_SIZE, 0xFF);
+    s
+}
+
+fn put(image: &mut [u8], page: usize, sector: &[u8]) {
+    image[page * PAGE_SIZE..(page + 1) * PAGE_SIZE].copy_from_slice(sector);
+}
+
+fn refusal_of(image: &[u8]) -> Option<NvsOpenRefusal> {
+    let mut flash = TestFlash::from_bytes(image.to_vec());
+    let out = pre_mount(&mut flash, 0, SIZE as u32, ProbeMode::Plaintext);
+    assert_eq!(
+        flash.snapshot(),
+        image,
+        "a refusal or acceptance here must not write"
+    );
+    match out {
+        Err(e @ PreMountError::Refused(_)) => e.refusal(),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+/// Characterisation (0.10.0): an old TLV record in an otherwise blank `nvs` range is refused as foreign, one sector or both, and nothing is written.
+///
+/// A shipped layout never put it there (the examples used `0x300000`), so this only fixes what a hand-made layout would see: the one-time erase of `nvs`.
+#[test]
+fn today_an_old_tlv_record_in_a_blank_nvs_range_is_refused_as_foreign() {
+    let foreign = Some(NvsOpenRefusal::Probe(NvsClass::Unreadable(
+        Unreadable::Foreign,
+    )));
+    let mut one = blank();
+    put(&mut one, 0, &old_tlv_sector(1));
+    assert_eq!(refusal_of(&one), foreign);
+    let mut both = one.clone();
+    put(&mut both, 1, &old_tlv_sector(2));
+    assert_eq!(refusal_of(&both), foreign);
+}
+
+/// Characterisation (0.10.0): the layout of a real 0.9.0 consumer, the provisioning store at the `nvs` offset with the whole 6-sector `nvs` partition as its region.
+///
+/// After one save only sector A holds a record, after two saves both do (A/B), and a cut third save can leave B torn.
+/// Each reads as foreign and is refused, nothing is written, and the credentials stay on flash until `nvs` is erased once, which clears them.
+#[test]
+fn today_a_0_9_0_store_at_the_nvs_offset_is_refused_and_an_nvs_erase_clears_it() {
+    let foreign = Some(NvsOpenRefusal::Probe(NvsClass::Unreadable(
+        Unreadable::Foreign,
+    )));
+    let mut after_one_save = blank();
+    put(&mut after_one_save, 0, &old_tlv_sector(1));
+    let mut after_two_saves = after_one_save.clone();
+    put(&mut after_two_saves, 1, &old_tlv_sector(2));
+    let mut torn_third = after_two_saves.clone();
+    let mut cut = old_tlv_sector(3);
+    cut[40..].fill(0xFF);
+    put(&mut torn_third, 0, &cut);
+    for (name, image) in [
+        ("one save", after_one_save),
+        ("two saves", after_two_saves),
+        ("torn third save", torn_third),
+    ] {
+        assert_eq!(refusal_of(&image), foreign, "{name}");
+        let mut flash = TestFlash::from_bytes(image);
+        flash.erase(0, SIZE as u32).unwrap();
+        let pre = pre_mount(&mut flash, 0, SIZE as u32, ProbeMode::Plaintext).unwrap();
+        assert_eq!(pre.decision, ProbeDecision::AcceptNoEvidence, "{name}");
+        assert!(
+            !flash.snapshot().windows(8).any(|w| w == b"wifi-cre"),
+            "{name}"
+        );
+    }
+}
+
+/// Characterisation (0.10.0): one old TLV sector beside old-log sectors reads as a torn old-log write, so the open is accepted, the sweep is deferred and nothing is erased; two of them are refused.
+#[test]
+fn today_an_old_tlv_record_beside_old_log_sectors_defers_the_sweep_and_two_are_refused() {
+    let mut image = blank();
+    put(&mut image, 0, &old_tlv_sector(1));
+    put(&mut image, 2, &old_log_sector());
+    put(&mut image, 3, &old_log_sector());
+    let mut flash = TestFlash::from_bytes(image.clone());
+    let pre = pre_mount(&mut flash, 0, SIZE as u32, ProbeMode::Plaintext).unwrap();
+    assert_eq!(pre.decision, ProbeDecision::AcceptNoEvidence);
+    assert_eq!(pre.sweep, Sweep::Deferred);
+    assert_eq!(pre.report.foreign_pages, 1);
+    assert_eq!(pre.report.legacy_pages, 2);
+    assert_eq!(flash.snapshot(), image, "the deferred sweep erases nothing");
+
+    put(&mut image, 1, &old_tlv_sector(2));
+    assert_eq!(
+        refusal_of(&image),
+        Some(NvsOpenRefusal::Probe(NvsClass::Unreadable(
+            Unreadable::Foreign
+        )))
+    );
+}
+
+/// Characterisation (0.10.0): an old TLV record beside valid NVS pages is accepted and counted as a foreign page, never as entries.
+///
+/// The sweep does not touch it and no namespace sees its bytes.
+/// `esp-nvs` 0.6.3 keeps it through light use, so its credentials stay on flash, and erases it as a corrupt page only when a heavily used store compacts into it.
+#[test]
+fn today_an_old_tlv_record_beside_valid_nvs_pages_is_left_alone_under_light_use_and_erased_by_esp_nvs_under_heavy_use(
+) {
+    let (mut nvs, view) = mount(blank());
+    base(&mut nvs);
+    drop(nvs);
+    let clean = view.snapshot();
+    let mut clean_flash = TestFlash::from_bytes(clean.clone());
+    let clean_pre = pre_mount(&mut clean_flash, 0, SIZE as u32, ProbeMode::Plaintext).unwrap();
+
+    let blanks: Vec<usize> = (0..PAGES)
+        .filter(|p| {
+            clean[p * PAGE_SIZE..(p + 1) * PAGE_SIZE]
+                .iter()
+                .all(|&b| b == 0xFF)
+        })
+        .collect();
+    assert!(blanks.len() >= 3, "{blanks:?}");
+    let tlv_page = blanks[0];
+    let mut image = clean.clone();
+    put(&mut image, tlv_page, &old_tlv_sector(7));
+
+    let mut flash = TestFlash::from_bytes(image.clone());
+    let pre = pre_mount(&mut flash, 0, SIZE as u32, ProbeMode::Plaintext).unwrap();
+    assert_eq!(pre.decision, ProbeDecision::Accept);
+    assert_eq!(pre.sweep, Sweep::NotNeeded);
+    assert_eq!(pre.report.foreign_pages, 1);
+    assert_eq!(pre.report.legacy_pages, 0);
+    assert_eq!(pre.report.valid_pages, clean_pre.report.valid_pages);
+    assert_eq!(pre.report.written_entries, clean_pre.report.written_entries);
+    assert_eq!(flash.snapshot(), image);
+
+    let tlv = image[tlv_page * PAGE_SIZE..(tlv_page + 1) * PAGE_SIZE].to_vec();
+    let churn = |keys: u32| {
+        let (mut nvs, view) = mount(image.clone());
+        check_base(&mut nvs, "mounted");
+        for i in 0..keys {
+            ota::set_u32(&ota::NS, &mut nvs, &format!("k{i}"), i).unwrap();
+        }
+        for round in 0..3u32 {
+            for i in 0..keys {
+                ota::remove(&ota::NS, &mut nvs, &format!("k{i}")).unwrap();
+            }
+            for i in 0..keys {
+                ota::set_u32(&ota::NS, &mut nvs, &format!("k{i}"), i + round).unwrap();
+            }
+        }
+        check_base(&mut nvs, &format!("{keys} keys, after the churn"));
+        drop(nvs);
+        let after = view.snapshot();
+        after[tlv_page * PAGE_SIZE..(tlv_page + 1) * PAGE_SIZE] == tlv[..]
+    };
+    // A few hundred records (the OTA store holds about 24) never reach the foreign page.
+    assert!(churn(250), "esp-nvs kept the foreign page under light use");
+    // A store filled beyond three pages makes `esp-nvs` compact into it: erased, with the records intact.
+    assert!(
+        !churn(500),
+        "esp-nvs erased the foreign page under heavy use"
+    );
 }
 
 /// A key name of 15 bytes is the longest NVS takes.
