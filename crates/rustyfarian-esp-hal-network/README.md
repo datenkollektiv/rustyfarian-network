@@ -24,7 +24,7 @@ Domain and chip features are **independently opt-in**; `default = []` means you 
 | `ota-ddi`      | DDI (hawkBit DDI v1) OTA client (ADR 027)                 | Yes                | Build tools below; `https://` over Mbed TLS (ADR 028). |
 | `provisioning` | Async SoftAP captive-portal provisioning                  | Yes                | Requires `wifi` + `embassy`; NVS storage (RISC-V).    |
 | `nvs`          | `nvs::NvsPartition` over `esp-nvs` (ADR 029)              | No                 | Implied by `ota-ddi` and `provisioning`.              |
-| `nvs-encryption` | `NvsProtection::HmacKey` (ESP-IDF NVS encryption)       | No                 | `esp32c3`, `esp32c6`, `esp32s3`; unverified on hardware. |
+| `nvs-encryption` | `NvsProtection::HmacKey` (ESP-IDF NVS encryption)       | No                 | `esp32c3`, `esp32c6`, `esp32s3`; experimental, unverified on hardware. |
 
 - `mqtt-tls` needs esp-clang, like `ota-ddi`; see [HTTPS and `mqtts://`](#https-and-mqtts).
 - `ota-ddi`: `http://` needs `ota-ddi-insecure-http`.

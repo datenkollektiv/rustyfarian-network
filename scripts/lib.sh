@@ -83,6 +83,15 @@ check_bootloader_rollback() {
     fi
 }
 
+# ensure_cargo_target_dir <dir>
+# Creates a cargo target dir together with cargo's CACHEDIR.TAG. cargo writes the tag only when it
+# creates the directory itself, and `cargo clean` refuses a target dir without one, so a script that
+# creates the directory first (a fresh RAM disk) must write the tag too.
+ensure_cargo_target_dir() {
+    mkdir -p "$1"
+    [ -f "$1/CACHEDIR.TAG" ] || printf 'Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/\n' > "$1/CACHEDIR.TAG"
+}
+
 # apply_ota_sdkconfig <workspace_root> <idf_dir>
 # Exports ESP_IDF_SDKCONFIG_DEFAULTS for the OTA variant: base defaults, the OTA overlay and a
 # generated partition-table overlay. Every entry is an ABSOLUTE path (a relative entry silently
@@ -93,7 +102,7 @@ apply_ota_sdkconfig() {
     [ -f "$ota_sdkconfig" ] || return 1
     local idf_dir_abs
     idf_dir_abs="$(abs_dir "$2")"
-    mkdir -p "$idf_dir_abs"
+    ensure_cargo_target_dir "$idf_dir_abs"
     # The partition-table path is written to a generated overlay instead of being hard-coded in
     # the committed sdkconfig.ota.defaults, because ESP-IDF resolves a relative one against the
     # generated esp-idf-sys project, not the workspace.

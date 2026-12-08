@@ -18,6 +18,7 @@
 //! The on-flash format is ESP-IDF v6.1 NVS encryption: every 32-byte entry is one XTS-AES-256 data unit, the tweak is its partition-relative offset, and the page header and entry-state bitmap stay in plaintext.
 //! The key is `eky` then `tky`, each an HMAC-SHA256 of a fixed 32-byte message under the HMAC eFuse key ([`HMAC_MESSAGE_EKY`], [`HMAC_MESSAGE_TKY`]), as ESP-IDF's `nvs_sec_provider` derives it.
 //! Neither tier generates or burns a key: a key slot whose purpose is not HMAC_UP, or that software can read, is refused ([`check_key_slot`]).
+//! Experimental: [`NvsProtection::HmacKey`] has never run on hardware on either tier (no eFuse key has been burned); format, layer and probe passed bench checks on the ESP32-C3, C6 and S3 with a throwaway key on a test partition (ADR 029).
 //!
 //! # The probe rule
 //!
@@ -117,6 +118,7 @@ pub enum NvsProtection {
     #[default]
     Plaintext,
     /// ESP-IDF NVS encryption, keys derived from the HMAC_UP eFuse key in this block (ESP32-C3, C6 and S3).
+    /// Experimental: unverified on hardware on both tiers until the eFuse key proof (ADR 029).
     HmacKey(HmacKeyId),
     /// Bench only: NVS encryption with the throwaway key of `NVS_BENCH_KEY`, on the test partition [`BENCH_PARTITION_LABEL`], never on `nvs`.
     #[cfg(feature = "nvs-encryption-bench-key")]

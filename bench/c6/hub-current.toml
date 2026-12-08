@@ -1,0 +1,23 @@
+# SmartUSBHub gate (rustyfarian-bench slice 3): the C6's supply current through the hub.
+# Needs the C6 on a mapped hub channel of the bench host (`rustyfarian-bench hub map`); unattended.
+# The hub reads 0 below 30 mA; connected with power save off the C6 draws ~86 mA, off reads 0.
+examples = ["hal_c6_connect_async_led"]
+
+[[step]]
+say = "Boot: wait for the DHCP lease"
+expect = '[Cc]onnected \W+ IP: '
+timeout = 150     # a device still blocked from a previous run backs off up to 30 s
+arm = false       # printed during the reset, before the step
+
+[[step]]
+say = "Connected: the radio keeps drawing current for 10 s"
+duration = 10
+current = { min_ma = 70 }   # measured 86.4 mA mean (85–90) on 2026-12-07
+arm = false
+
+[[step]]
+say = "Channel off: no current for 5 s (the run switches it back on at the end)"
+power = "off"
+duration = 5
+current = { max_ma = 30 }
+arm = false

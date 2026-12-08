@@ -21,7 +21,7 @@ Domain features are opt-in; `default = []` means you explicitly declare which do
 | `provisioning` | Provisioning schema profiles, field validators, credential storage abstraction | `heapless`                         | Enables: `wifi`, `mqtt`, `lora`                                  |
 | `provisioning-kv` | The shared provisioning record store `KvProvisioningStore` (both tiers, ADR 029) | `anyhow` without `std`          | Implies `provisioning`; needs `alloc`.                           |
 | `nvs`          | NVS pre-mount probe, old-log sweep, `NvsProtection` and the refusal types        | `embedded-storage`                 | `no_std`, no `alloc`; the tiers' `NvsPartition` uses it.          |
-| `nvs-encryption` | ESP-IDF v6.1 NVS encryption: cipher, HMAC key derivation, encrypting layer     | `aes`, `zeroize`                   | Implies `nvs`; `no_std`, no `alloc`.                             |
+| `nvs-encryption` | ESP-IDF v6.1 NVS encryption: cipher, HMAC key derivation, encrypting layer     | `aes`, `zeroize`                  | Implies `nvs`; `no_std`, no `alloc`; experimental, HMAC key path unverified on hardware. |
 | `mock`         | Test doubles for radio and MQTT drivers                                        | (alloc)                            | Host-testing feature only; never shipped.                        |
 | `std`          | MQTT helper traits: `spawn_subscriber_thread`, `SubscribeClient`, `QoS`        | `anyhow`                           | Host-only; requires `std::thread` and `std::sync`.               |
 

@@ -353,6 +353,8 @@ check-provisioning-hal-embassy:
 [group('build')]
 check-nvs-hal:
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features nvs,esp32c3,unstable,rt --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features nvs,flash-size-fallback,esp32c3,unstable,rt --target-dir {{ hal_dir }}
+    cargo check -Zbuild-std=core,alloc --target xtensa-esp32-none-elf -p rustyfarian-esp-hal-network --no-default-features --features nvs,flash-size-fallback,esp32,unstable,rt --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32c3,unstable,rt,embassy --target-dir {{ hal_dir }}
     cargo check -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,esp32c6,unstable,rt,embassy --target-dir {{ hal_dir }}
@@ -366,6 +368,7 @@ check-nvs-hal:
 [group('build')]
 clippy-nvs-hal:
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features nvs,esp32c3,unstable,rt -- -D warnings
+    cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features nvs,flash-size-fallback,esp32c3,unstable,rt -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32c3,unstable,rt,embassy -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_c6_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32c6,unstable,rt,embassy -- -D warnings
     cargo clippy -Zbuild-std=core,alloc --target {{ hal_s3_target }} -p rustyfarian-esp-hal-network --no-default-features --features ota,provisioning,nvs-encryption,esp32s3,unstable,rt,embassy -- -D warnings
@@ -1058,6 +1061,18 @@ ddi-proxy-tls leaf="valid-dns":
 ddi-lab-ca dns_name ipv4 *flags:
     scripts/ddi-lab-ca.sh "$@"
 
+# rebuild the host half of the DDI TLS lab after tmp/ was emptied: `ca [--force]` writes the lab CA for this machine (LAB_IPV4, default the address of the default route; LAB_DNS, default <local host name>.local), `vars` writes the missing tmp/ddi-tls-<board>-vars.sh, `listeners` checks that the TLS proxy (DDI_LAB_PROXY_PORT, default 8443) and the broker's TLS listener (LOCAL_MQTTS_PORT, default 8448) answer at the valid-ip leaf's address
+[group('ota')]
+[positional-arguments]
+ddi-lab-host action *flags:
+    @scripts/ddi-lab-host.sh "$@"
+
+# one step of the DDI tier-switch bench checks with the board's lab variables set: `publish`, `leg-hal`, `assign-hal`, `leg-idf`, `assign-idf` or `action` for board c3 or c6 and the update's version (bench/runbook/ddi-tls.md)
+[group('ota')]
+[positional-arguments]
+ddi-tls-switch board step version:
+    @scripts/ddi-tls-switch.sh "$@"
+
 # loopback check of the TLS lab proxy with curl --cacert and its own CA in tmp/ddi-lab-tls-check/: every leaf is accepted or refused as expected, TLS 1.1 and plain HTTP are refused, and with DDI_MGMT_* set a DDI poll through the proxy returns https links (reported as not run otherwise); DDI_LAB_TLS_CHECK_PORT (default 18490)
 [group('ota')]
 ddi-lab-tls-check:
@@ -1179,7 +1194,7 @@ act job="":
 release-publish-validate: check-no-bench-key
     scripts/release-validate.sh
 
-# check semver compatibility against v0.8.0 tag (tool-checkable crates only; manual review for cross-target crates)
+# check semver compatibility against v0.9.0 tag (tool-checkable crates only; manual review for cross-target crates)
 [group('release')]
 semver:
     scripts/release-semver-check.sh

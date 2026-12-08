@@ -22,6 +22,7 @@ Domain features are opt-in; `default = []` means you explicitly declare which do
 | `ota-ddi`      | DDI OTA client (transport, runtime, MQTT nudge hook)           | `ota-ddi`               | All          | Experimental; HTTPS by default, implies `ota`.             |
 | `ota-ddi-insecure-http` | Lab opt-in for an `http://` DDI base URL              | via `ota-ddi`           | All          | Leave out of release images.                               |
 | `provisioning` | SoftAP captive-portal Wi-Fi and device credential provisioning | `provisioning`          | All          | Requires `wifi` feature; NVS credential store.             |
+| `nvs-encryption` | ESP-IDF NVS encryption, `NvsProtection::HmacKey` (ADR 029) | `nvs-encryption`        | C3, C6, S3   | Experimental; unverified on hardware; image needs `sdkconfig.nvs-enc-hmac.defaults`. |
 
 **Special notes:**
 

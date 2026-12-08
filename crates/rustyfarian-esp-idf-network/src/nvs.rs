@@ -29,6 +29,7 @@
 //!
 //! `nvs-encryption` adds [`NvsProtection::HmacKey`]: ESP-IDF's own NVS encryption with the HMAC key scheme, behind this guard.
 //! The image must be built with the overlay `sdkconfig.nvs-enc-hmac.defaults` and the key block (`just check-idf-nvs-enc-overlay` shows the symbols); no such image is flashed in this repository.
+//! The `HmacKey` path of this tier is **unverified on hardware** (no board here carries an HMAC_UP key; the proof is a roadmap item).
 //! Nothing here generates or burns a key: a slot whose purpose is not HMAC_UP, or that software can read, is refused.
 //!
 //! # Tier gaps (ADR 022)

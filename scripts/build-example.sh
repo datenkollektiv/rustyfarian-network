@@ -104,6 +104,8 @@ case "$prefix" in
                 # generated esp-idf-sys project, not the workspace), so it is written to a generated
                 # overlay instead of being hard-coded in the committed sdkconfig.ota.defaults.
                 mkdir -p "$idf_dir"
+                # cargo writes CACHEDIR.TAG only into a target dir it creates itself, and `cargo clean` refuses one without it.
+                [ -f "$idf_dir/CACHEDIR.TAG" ] || printf 'Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/\n' > "$idf_dir/CACHEDIR.TAG"
                 case "$idf_dir" in /*) idf_dir_abs="$idf_dir" ;; *) idf_dir_abs="$workspace_root/$idf_dir" ;; esac
                 ota_partitions_overlay="$idf_dir_abs/sdkconfig.ota-partitions.defaults"
                 printf 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="%s"\n' "$workspace_root/partitions.ota.csv" > "$ota_partitions_overlay"

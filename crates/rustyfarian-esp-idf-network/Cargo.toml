@@ -137,6 +137,7 @@ ota-ddi-insecure-http = ["ota-ddi"]
 
 # nvs-encryption: `nvs::NvsProtection::HmacKey`, ESP-IDF's NVS encryption with the HMAC eFuse key scheme behind the guard of
 # `nvs::NvsPartition::open` (ADR 029). The image also needs `sdkconfig.nvs-enc-hmac.defaults` and the key block; ESP32-C3, C6, S3.
+# Experimental: the HmacKey path has never run on hardware (no image with the overlay is flashed in this repository).
 nvs-encryption = ["juggler/nvs-encryption", "dep:zeroize"]
 
 # nvs-encryption-bench-key: bench only, never in a release image. `nvs::NvsProtection::BenchKey` opens the test partition

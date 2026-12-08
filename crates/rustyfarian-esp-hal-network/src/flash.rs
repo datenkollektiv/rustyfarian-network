@@ -135,6 +135,45 @@ mod shared {
     /// `FlashStorageError::Other` code of a shared-flash operation that found the storage lent out.
     const BUSY: i32 = -0x7102;
 
+    /// The `FlashStorage` of the `FLASH` peripheral, with its capacity repaired when `esp-storage` read the flash size as 0 (feature `flash-size-fallback`).
+    fn open_storage(flash: esp_hal::peripherals::FLASH<'static>) -> FlashStorage<'static> {
+        #[allow(
+            unused_mut,
+            reason = "only the flash-size-fallback build repairs the storage"
+        )]
+        let mut storage = FlashStorage::new(flash);
+        #[cfg(feature = "flash-size-fallback")]
+        if storage.capacity() == 0 {
+            repair_capacity(&mut storage);
+        }
+        storage
+    }
+
+    /// Sets the capacity of a storage whose flash ID `esp-storage` 0.10.0 does not know to the size in the bootloader image header; logs and leaves it 0 when that is not possible.
+    #[cfg(feature = "flash-size-fallback")]
+    fn repair_capacity(storage: &mut FlashStorage<'static>) {
+        use crate::flash_size::{set_usize_field, size_from_header, HEADER_OFFSET};
+
+        let mut word = [0u32; 1];
+        // SAFETY: four bytes into a word-aligned buffer, at the start of the flash where the bootloader header sits.
+        let read = unsafe { esp_storage::ll::spiflash_read(HEADER_OFFSET, word.as_mut_ptr(), 4) };
+        if let Err(code) = read {
+            log::error!("[flash] flash size unknown and the bootloader header is unreadable (ROM code {code}); flash stays unusable");
+            return;
+        }
+        let Some(size) = size_from_header(word[0].to_le_bytes()) else {
+            log::error!("[flash] flash size unknown and the bootloader header at 0x{HEADER_OFFSET:x} has no size; flash stays unusable");
+            return;
+        };
+        // SAFETY: `FlashStorage::capacity` returns its one `usize` field and reads nothing else (esp-storage, pinned to =0.10.0); `storage` is borrowed exclusively.
+        let set = unsafe { set_usize_field(storage, size, |s| s.capacity()) };
+        if set {
+            log::warn!("[flash] esp-storage read flash size 0 from the JEDEC ID; using {size} B from the bootloader header (flash-size-fallback)");
+        } else {
+            log::error!("[flash] flash size unknown and the capacity field of esp-storage was not found; flash stays unusable");
+        }
+    }
+
     /// Experimental: API may change before 1.0.
     ///
     /// The firmware's one `FlashStorage`, shared by [`NvsPartition`](crate::nvs::NvsPartition) and, with `ota-ddi`, by `EspHalOtaManager::new_shared` and `read_hardware_facts`.
@@ -178,7 +217,7 @@ mod shared {
         pub fn new(
             flash: esp_hal::peripherals::FLASH<'static>,
         ) -> Result<&'static SharedFlash, SharedFlashTaken> {
-            if SHARED_FLASH.0.init_with(|| FlashStorage::new(flash)) {
+            if SHARED_FLASH.0.init_with(|| open_storage(flash)) {
                 Ok(&SHARED_FLASH)
             } else {
                 Err(SharedFlashTaken)
@@ -199,8 +238,15 @@ mod shared {
             self.1.try_take()
         }
 
-        /// Runs `f` on the storage inside a critical section; `None` when it is lent out already.
-        pub(crate) fn with<R>(&self, f: impl FnOnce(&mut FlashStorage<'static>) -> R) -> Option<R> {
+        /// Experimental: API may change before 1.0.
+        ///
+        /// Runs `f` on the storage inside a critical section; `None` when it is lent out already (a nested call).
+        ///
+        /// For code that needs the `FlashStorage` itself, such as `esp-bootloader-esp-idf`'s `read_partition_table` and `OtaUpdater::new`.
+        /// `f` must be short: it runs with interrupts masked.
+        /// It does not take the OTA lease, so `f` must not erase or write an OTA slot or the `otadata` partition.
+        /// With `flash-size-fallback` this is the repaired storage; a `FlashStorage` the firmware creates itself is not repaired.
+        pub fn with<R>(&self, f: impl FnOnce(&mut FlashStorage<'static>) -> R) -> Option<R> {
             self.0.with(f)
         }
     }

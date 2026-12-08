@@ -4,6 +4,8 @@ mod boot_flow;
 mod corrupt_probe;
 mod counter_loss;
 mod crash_matrix;
+#[cfg(feature = "ota-ddi")]
+mod cross_tier;
 mod ddi_record;
 #[cfg(feature = "ota-ddi")]
 mod ddi_verdict;

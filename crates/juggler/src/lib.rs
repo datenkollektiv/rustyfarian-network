@@ -18,7 +18,7 @@
 //! | `provisioning` | `provisioning` | `heapless`, `zeroize` (implies wifi+mqtt) |
 //! | `provisioning-kv` | `provisioning::kv_store` | `anyhow` without `std` (implies `provisioning`, needs `alloc`) |
 //! | `nvs` | `nvs` (probe, page parsing, old-log sweep, shared values) | `embedded-storage` (no `alloc`) |
-//! | `nvs-encryption` | `nvs` cipher, key derivation, encrypting layer | `aes`, `zeroize` (implies `nvs`, no `alloc`) |
+//! | `nvs-encryption` | `nvs` cipher, key derivation, encrypting layer (experimental, HMAC key path unverified on hardware) | `aes`, `zeroize` (implies `nvs`, no `alloc`) |
 //! | `nvs-encryption-bench-key` | `nvs::NvsProtection::BenchKey` (bench only) | none (implies `nvs-encryption`) |
 //! | `embassy` | `espnow::EmbassyClock` | `embassy-time` (no time driver, ADR 021) |
 //! | `mock` | `wifi::mock`, `lora::mock`, `espnow::mock` | (implies wifi+lora+espnow) |
@@ -79,6 +79,7 @@
 //!   XTS-AES-256 entry cipher, the HMAC key derivation over a tier's
 //!   `nvs::HmacUpstream`, and the encrypting `NorFlash` layer under `esp-nvs`.
 //!   Implies `nvs`; no `alloc`.
+//!   Experimental: the HMAC key path has not run on hardware on either tier (ADR 029).
 //!
 //! - **`nvs-encryption-bench-key`** — bench only: the throwaway key of
 //!   `NvsProtection::BenchKey`, read from `NVS_BENCH_KEY` at build time.

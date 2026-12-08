@@ -12,7 +12,7 @@
 //! | `ota` | OTA boot-slot control (mark valid, roll back), NVS record store |
 //! | `ota-ddi` | credential-bound DDI transport and polling runtime (ADR 027) |
 //! | `provisioning` | SoftAP captive-portal provisioning (requires `wifi`) |
-//! | `nvs-encryption` | ESP-IDF NVS encryption with the HMAC eFuse key scheme, behind the NVS guard |
+//! | `nvs-encryption` | ESP-IDF NVS encryption with the HMAC eFuse key scheme, behind the NVS guard (experimental, unverified on hardware) |
 //!
 //! Enable only the features you need; `default = []` so no domain code is
 //! compiled unless explicitly opted in.
@@ -64,7 +64,7 @@
 //!   LoRaWAN credentials. Requires `wifi` feature (SoftAP setup). Provides
 //!   [`provisioning::ProvisioningBuilder`] and [`provisioning::ProvisioningSession`].
 //!
-//! - **`nvs-encryption`** — [`nvs::NvsProtection::HmacKey`]: ESP-IDF's NVS encryption with the HMAC eFuse key scheme, behind the guard of [`nvs::NvsPartition::open`] (experimental).
+//! - **`nvs-encryption`** — [`nvs::NvsProtection::HmacKey`]: ESP-IDF's NVS encryption with the HMAC eFuse key scheme, behind the guard of [`nvs::NvsPartition::open`] (experimental: never run on hardware, no eFuse key has been burned).
 //!   The image needs `sdkconfig.nvs-enc-hmac.defaults` and the key block; ESP32-C3, C6 and S3 only.
 //!   Nothing here generates or burns a key.
 //!
