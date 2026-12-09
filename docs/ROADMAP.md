@@ -4,7 +4,7 @@
 
 ## Context
 
-Both tiers build on wave `2026-12`.
+Both tiers build on wave `2026-12b`, the stack of `2026-12`.
 The bare-metal tier pins `esp-hal =1.2.3` and `esp-radio =1.0.0-beta.1`, a pre-release to re-pin to `1.0.0` when it ships.
 The ESP-IDF tier pins `esp-idf-svc 0.54`, `esp-idf-hal 0.48` and `esp-idf-sys 0.39`, and builds against ESP-IDF v6.1.
 Tier parity (ADR 022) is the primary API goal, with both tiers on shared `juggler` cores.
