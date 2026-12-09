@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.metadata.rustyfarian]
-wave = "2026-12"
+wave = "2026-12b"
 
 [workspace.package]
 version = "0.10.0"
