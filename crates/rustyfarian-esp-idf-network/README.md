@@ -53,7 +53,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rustyfarian-esp-idf-network = { version = "0.9", features = ["wifi", "mqtt"] }
+rustyfarian-esp-idf-network = { version = "0.10", features = ["wifi", "mqtt"] }
 ```
 
 ## ESP-IDF v6.1 build setup
