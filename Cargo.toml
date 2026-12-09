@@ -6,7 +6,7 @@ members = ["crates/*"]
 wave = "2026-12"
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 authors = ["datenkollektiv"]
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -14,7 +14,7 @@ repository = "https://github.com/datenkollektiv/rustyfarian-network"
 
 [workspace.dependencies]
 # Workspace-internal
-juggler = { path = "crates/juggler", default-features = false, version = "0.9.0" }
+juggler = { path = "crates/juggler", default-features = false, version = "0.10.0" }
 rustyfarian-esp-idf-network = { path = "crates/rustyfarian-esp-idf-network" }
 rustyfarian-esp-hal-network = { path = "crates/rustyfarian-esp-hal-network", default-features = false }
 
@@ -38,7 +38,7 @@ embedded-svc = "0.29"
 # LoRa / LoRaWAN dependencies
 heapless = "0.9.4"
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
-serde_json = { version = "1", default-features = false, features = ["alloc"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.11", default-features = false }
 lorawan-device = { version = "0.12", default-features = false, features = ["default-crypto", "region-eu868", "region-us915"] }
 sx126x = "0.3"

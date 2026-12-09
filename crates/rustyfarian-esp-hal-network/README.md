@@ -64,7 +64,7 @@ Add to your `Cargo.toml`; the firmware adds `esp-println` (with the chip and exa
 
 ```toml
 [dependencies]
-rustyfarian-esp-hal-network = { version = "0.9", features = ["wifi", "esp32c6", "embassy", "rt"] }
+rustyfarian-esp-hal-network = { version = "0.10", features = ["wifi", "esp32c6", "embassy", "rt"] }
 esp-println = { version = "=0.18.0", default-features = false, features = ["esp32c6", "auto", "log-04"] }
 esp-backtrace = { version = "=0.20.0", default-features = false, features = ["esp32c6", "panic-handler", "println"] }
 ```
@@ -75,22 +75,22 @@ Up to `0.6.x` the chip features selected the console themselves (`jtag-serial` f
 
 ```toml
 # Wi-Fi on ESP32-C3
-rustyfarian-esp-hal-network = { version = "0.9", features = ["wifi", "esp32c3", "embassy", "rt"] }
+rustyfarian-esp-hal-network = { version = "0.10", features = ["wifi", "esp32c3", "embassy", "rt"] }
 
 # LoRa on ESP32-S3 (no async needed)
-rustyfarian-esp-hal-network = { version = "0.9", features = ["lora", "esp32s3", "rt"] }
+rustyfarian-esp-hal-network = { version = "0.10", features = ["lora", "esp32s3", "rt"] }
 
 # Wi-Fi on ESP32-S3
-rustyfarian-esp-hal-network = { version = "0.9", features = ["wifi", "esp32s3", "embassy", "rt"] }
+rustyfarian-esp-hal-network = { version = "0.10", features = ["wifi", "esp32s3", "embassy", "rt"] }
 
 # MQTT (with Wi-Fi) on ESP32-S3
-rustyfarian-esp-hal-network = { version = "0.9", features = ["mqtt", "esp32s3", "embassy", "rt"] }
+rustyfarian-esp-hal-network = { version = "0.10", features = ["mqtt", "esp32s3", "embassy", "rt"] }
 
 # Wi-Fi + MQTT + DDI OTA client on ESP32-C6
-rustyfarian-esp-hal-network = { version = "0.9", features = ["wifi", "mqtt", "ota-ddi", "esp32c6", "embassy", "rt", "unstable"] }
+rustyfarian-esp-hal-network = { version = "0.10", features = ["wifi", "mqtt", "ota-ddi", "esp32c6", "embassy", "rt", "unstable"] }
 
 # SoftAP provisioning on ESP32-C3
-rustyfarian-esp-hal-network = { version = "0.9", features = ["provisioning", "esp32c3", "embassy", "rt"] }
+rustyfarian-esp-hal-network = { version = "0.10", features = ["provisioning", "esp32c3", "embassy", "rt"] }
 ```
 
 The `ota-ddi` feature builds Mbed TLS from source through `mbedtls-rs` `=0.4.0` (ADR 028), so a build for `esp32c3`, `esp32c6` or `esp32s3` with `ota-ddi` needs a clang that has that target's back end, CMake 3.19 or newer and `make` (ninja is optional).
